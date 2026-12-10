@@ -35,7 +35,9 @@ body { margin: 0; }
 .app { max-width: 920px; margin: 0 auto; padding: 0 24px 48px; }
 .topbar { display: flex; align-items: baseline; justify-content: space-between; padding: 16px 0; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
 .topbar h1 { font-size: 1.4rem; margin: 0; }
-.topbar nav span { color: var(--accent); font-weight: 600; }
+.topbar nav { display: flex; gap: 4px; }
+.nav-link { background: none; border: none; padding: 4px 10px; border-radius: 6px; color: var(--muted); cursor: pointer; font: inherit; }
+.nav-link[aria-current='page'] { color: var(--accent); font-weight: 600; }
 h2 { font-size: 1.15rem; margin: 0 0 12px; }
 section { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
 .stack { display: flex; flex-direction: column; gap: 14px; }
@@ -68,3 +70,17 @@ caption { text-align: left; font-weight: 600; padding-bottom: 6px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; word-break: break-all; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.badge-warn { color: var(--warn); margin-left: 8px; }
+.list { list-style: none; margin: 0; padding: 0; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.row:last-child { border-bottom: none; }
+.inline-form { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.counter { margin: 4px 0 12px; font-size: 0.85rem; color: var(--muted); text-align: right; }
+.counter.over { color: var(--error); font-weight: 600; }
+.error-text { display: block; color: var(--error); font-size: 0.9rem; }
+.jobs { width: 100%; border-collapse: collapse; }
+.jobs th, .jobs td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.jobs progress { display: block; width: 100%; margin-top: 4px; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+textarea { width: 100%; font: inherit; }

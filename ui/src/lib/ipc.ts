@@ -17,7 +17,16 @@ export const PLATFORM_IDS = [
 export const PlatformIdSchema = z.enum(PLATFORM_IDS);
 export type PlatformId = z.infer<typeof PlatformIdSchema>;
 
-export const ErrorCodeSchema = z.enum(['not_found', 'conflict', 'invalid', 'keychain_unavailable', 'internal']);
+export const ErrorCodeSchema = z.enum([
+  'not_found',
+  'conflict',
+  'invalid',
+  'keychain_unavailable',
+  'network',
+  'remote',
+  'canceled',
+  'internal',
+]);
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
 
 const ApiErrorSchema = z.object({ code: ErrorCodeSchema, message: z.string() });
@@ -79,6 +88,84 @@ export type PlatformInfo = z.infer<typeof PlatformInfoSchema>;
 export const KeychainStatusSchema = z.strictObject({ available: z.boolean(), message: z.string().nullable() });
 export type KeychainStatus = z.infer<typeof KeychainStatusSchema>;
 
+export const ConnectedAccountSchema = z.strictObject({
+  id: z.uuid(),
+  platform: PlatformIdSchema,
+  credential_id: z.uuid().nullable(),
+  remote_account_id: z.string(),
+  handle: z.string(),
+  display_name: z.string().nullable(),
+  server_url: z.string().nullable(),
+  scopes_granted: z.array(z.string()),
+  access_expires_at: z.string().nullable(),
+  refresh_expires_at: z.string().nullable(),
+  status: z.enum(['active', 'needs_reauth', 'disconnected']),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type ConnectedAccount = z.infer<typeof ConnectedAccountSchema>;
+
+const optInt = z.number().int().nonnegative().nullable();
+
+export const VideoSchema = z.strictObject({
+  id: z.uuid(),
+  source_path: z.string(),
+  file_name: z.string(),
+  size_bytes: z.number().int().nonnegative(),
+  duration_ms: optInt,
+  width: optInt,
+  height: optInt,
+  fps: z.number().nullable(),
+  vcodec: z.string().nullable(),
+  acodec: z.string().nullable(),
+  title: z.string(),
+  description: z.string(),
+  hashtags: z.array(z.string()),
+  created_at: z.string(),
+});
+export type Video = z.infer<typeof VideoSchema>;
+
+export const JobStatusSchema = z.enum([
+  'scheduled',
+  'pending',
+  'processing',
+  'published',
+  'limited',
+  'failed',
+  'needs_reauth',
+  'canceled',
+]);
+export type JobStatus = z.infer<typeof JobStatusSchema>;
+
+export const JobSchema = z.strictObject({
+  id: z.uuid(),
+  batch_id: z.uuid(),
+  video_id: z.uuid(),
+  account_id: z.uuid(),
+  platform: PlatformIdSchema,
+  account_handle: z.string(),
+  video_title: z.string(),
+  status: JobStatusSchema,
+  phase: z.enum(['transcoding', 'uploading', 'remote_processing', 'publishing']).nullable(),
+  progress_pct: z.number().int().min(0).max(100).nullable(),
+  attempt: z.number().int().nonnegative(),
+  remote_id: z.string().nullable(),
+  remote_url: z.string().nullable(),
+  error_code: z.string().nullable(),
+  error_message: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+  published_at: z.string().nullable(),
+});
+export type Job = z.infer<typeof JobSchema>;
+
+export interface PublishInput {
+  video_id: string;
+  account_ids: string[];
+  text: string;
+  alt: string | null;
+}
+
 export interface CredentialInput {
   platform: PlatformId;
   client_id: string;
@@ -116,5 +203,21 @@ export const api = {
     call('set_credential_secret', ClientCredentialSchema, { id, secret }),
   deleteCredential: async (id: string): Promise<void> => {
     await call('delete_credential', z.null(), { id });
+  },
+  listAccounts: () => call('list_accounts', z.array(ConnectedAccountSchema)),
+  connectBluesky: (handle: string) => call('connect_bluesky', ConnectedAccountSchema, { handle }),
+  cancelConnect: async (): Promise<void> => {
+    await call('cancel_connect', z.null());
+  },
+  disconnectAccount: async (id: string): Promise<void> => {
+    await call('disconnect_account', z.null(), { id });
+  },
+  chooseVideo: () => call('choose_video', VideoSchema.nullable()),
+  listVideos: () => call('list_videos', z.array(VideoSchema)),
+  publishNow: (input: PublishInput) => call('publish_now', z.array(JobSchema), { input }),
+  listJobs: () => call('list_jobs', z.array(JobSchema)),
+  retryJob: (id: string) => call('retry_job', JobSchema, { id }),
+  openPost: async (id: string): Promise<void> => {
+    await call('open_post', z.null(), { id });
   },
 };

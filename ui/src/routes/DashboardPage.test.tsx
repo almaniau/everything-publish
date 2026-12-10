@@ -40,7 +40,7 @@ describe('DashboardPage', () => {
     const rows = await screen.findAllByRole('row');
     expect(rows).toHaveLength(4);
     expect(rows[1]).toHaveTextContent(/uploading/i);
-    expect(within(rows[1]).getByRole('progressbar')).toHaveAttribute('value', '40');
+    expect(within(rows[1] as HTMLElement).getByRole('progressbar')).toHaveAttribute('value', '40');
     expect(rows[2]).toHaveTextContent('Bluesky is unavailable.');
     expect(rows[3]).toHaveTextContent(/published/i);
   });
@@ -69,8 +69,10 @@ describe('DashboardPage', () => {
   it('shows errors from loading and actions', async () => {
     api.listJobs.mockRejectedValueOnce(new IpcError('internal', 'db down'));
     const user = userEvent.setup();
-    render(<DashboardPage pollMs={60_000} />);
+    const { unmount } = render(<DashboardPage pollMs={60_000} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('db down');
+    unmount();
+    render(<DashboardPage pollMs={60_000} />);
     api.openPost.mockRejectedValue(new IpcError('invalid', 'Not a Bluesky address.'));
     await user.click(await screen.findByRole('button', { name: /open post/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Not a Bluesky address.');
