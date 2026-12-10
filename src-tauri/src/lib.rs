@@ -1,6 +1,7 @@
 //! Fanout desktop shell: window, IPC commands, and app lifecycle.
 
 pub mod api;
+pub mod publishing;
 mod commands;
 pub mod state;
 

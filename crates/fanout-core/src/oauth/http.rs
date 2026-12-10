@@ -12,6 +12,9 @@ use url::Url;
 use super::dpop::{needs_nonce_retry, DpopKey, NonceStore};
 use crate::secrets::SecretString;
 
+/// Re-exported so the app shell needs no direct reqwest dependency.
+pub use reqwest::Client as HttpClient;
+
 pub const MAX_JSON_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

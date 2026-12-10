@@ -12,7 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
+/// Re-exported so the app shell needs no direct tokio-util dependency.
+pub use tokio_util::sync::CancellationToken;
 
 use super::state::ExpectedState;
 use crate::secrets::SecretString;

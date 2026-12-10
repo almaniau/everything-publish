@@ -21,6 +21,12 @@ pub enum ErrorCode {
     Conflict,
     Invalid,
     KeychainUnavailable,
+    /// The network or a remote service could not be reached.
+    Network,
+    /// A remote service answered unexpectedly.
+    Remote,
+    /// The user canceled (for example a sign-in).
+    Canceled,
     Internal,
 }
 
@@ -32,14 +38,14 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
         }
     }
 
-    fn internal() -> Self {
+    pub(crate) fn internal() -> Self {
         Self::new(
             ErrorCode::Internal,
             "Something went wrong. Details are in the log file.",
@@ -69,14 +75,14 @@ impl From<CoreError> for ApiError {
     }
 }
 
-fn db(state: &AppState) -> ApiResult<MutexGuard<'_, Db>> {
+pub(crate) fn db(state: &AppState) -> ApiResult<MutexGuard<'_, Db>> {
     state.db.lock().map_err(|_| {
         tracing::error!("database mutex poisoned");
         ApiError::internal()
     })
 }
 
-fn secrets(state: &AppState) -> ApiResult<&Arc<dyn SecretStore>> {
+pub(crate) fn secrets(state: &AppState) -> ApiResult<&Arc<dyn SecretStore>> {
     state.secrets.as_ref().map_err(|reason| {
         ApiError::new(
             ErrorCode::KeychainUnavailable,

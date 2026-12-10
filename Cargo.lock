@@ -1164,8 +1164,10 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tempfile",
+ "tokio",
  "tracing",
  "tracing-appender",
+ "url",
  "uuid",
 ]
 

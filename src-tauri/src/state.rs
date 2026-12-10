@@ -1,16 +1,35 @@
 //! Process-wide application state shared by all commands.
 
+use fanout_core::adapters::bluesky::api::Endpoints;
+use fanout_core::adapters::bluesky::publish::PollPolicy;
 use fanout_core::db::Db;
+use fanout_core::oauth::atproto::AtprotoConfig;
+use fanout_core::oauth::dpop::NonceStore;
+use fanout_core::oauth::http::{client, HttpClient};
+use fanout_core::oauth::loopback::{CancellationToken, LoopbackConfig};
 use fanout_core::secrets::{KeychainSecretStore, SecretStore};
 use fanout_core::CoreResult;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub struct AppState {
-    pub db: Mutex<Db>,
+    pub db: Arc<Mutex<Db>>,
     /// `Err` holds why the keychain is unavailable. Secret-dependent commands
     /// refuse to run in that case (fail closed); everything else still works.
     pub secrets: Result<Arc<dyn SecretStore>, String>,
+    pub http: HttpClient,
+    pub nonces: Arc<NonceStore>,
+    pub atproto: AtprotoConfig,
+    pub bluesky: Endpoints,
+    pub loopback: LoopbackConfig,
+    pub poll: PollPolicy,
+    /// Cancels the sign-in in progress, if any.
+    pub connect_cancel: Mutex<Option<CancellationToken>>,
+    /// `PATH` captured at startup, for locating ffprobe.
+    pub path_env: Option<OsString>,
+    /// Bundled ffmpeg sidecar folder (Phase 10).
+    pub bundled_dir: Option<PathBuf>,
 }
 
 impl AppState {
@@ -24,17 +43,23 @@ impl AppState {
                 Err(e.to_string())
             }
         };
-        Ok(Self {
-            db: Mutex::new(db),
-            secrets,
-        })
+        Ok(Self::with_parts(db, secrets))
     }
 
     /// State over an explicit database and secret store (tests, tools).
     pub fn with_parts(db: Db, secrets: Result<Arc<dyn SecretStore>, String>) -> Self {
         Self {
-            db: Mutex::new(db),
+            db: Arc::new(Mutex::new(db)),
             secrets,
+            http: client(),
+            nonces: Arc::new(NonceStore::default()),
+            atproto: AtprotoConfig::default(),
+            bluesky: Endpoints::default(),
+            loopback: LoopbackConfig::default(),
+            poll: PollPolicy::default(),
+            connect_cancel: Mutex::new(None),
+            path_env: std::env::var_os("PATH"),
+            bundled_dir: None,
         }
     }
 }
