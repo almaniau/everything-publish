@@ -1,12 +1,48 @@
-//! Thin `#[tauri::command]` wrappers. All logic lives in [`crate::api`].
+//! Thin `#[tauri::command]` wrappers. Logic lives in [`crate::api`] and [`crate::publishing`];
+//! this file adds only window glue (system browser, file dialog) and background task spawning.
 
-use crate::api::{self, ApiResult, CredentialInput, KeychainStatus};
+use crate::api::{self, ApiError, ApiResult, CredentialInput, ErrorCode, KeychainStatus};
+use crate::publishing::{self, PublishInput};
 use crate::state::AppState;
+use fanout_core::accounts::ConnectedAccount;
 use fanout_core::catalog::PlatformInfo;
 use fanout_core::credentials::ClientCredential;
+use fanout_core::jobs::Job;
+use fanout_core::oauth::browser::Browser;
+use fanout_core::runner::{self, RunnerCtx};
 use fanout_core::settings::AppSettings;
-use tauri::State;
+use fanout_core::videos::Video;
+use std::sync::Arc;
+use tauri::{AppHandle, Runtime, State};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+use url::Url;
 use uuid::Uuid;
+
+/// Opens URLs in the user's default browser (RFC 8252: never an embedded web view).
+struct SystemBrowser<R: Runtime>(AppHandle<R>);
+
+impl<R: Runtime> Browser for SystemBrowser<R> {
+    fn open(&self, url: &Url) -> Result<(), String> {
+        self.0
+            .opener()
+            .open_url(url.as_str(), None::<&str>)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Run each job in the background. A job another task already claimed is skipped by the runner.
+pub(crate) fn spawn_jobs(ctx: RunnerCtx, ids: Vec<Uuid>) {
+    let ctx = Arc::new(ctx);
+    for id in ids {
+        let ctx = ctx.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = runner::run_job(&ctx, id).await {
+                tracing::error!(job = %id, error = %e, "publish job stopped");
+            }
+        });
+    }
+}
 
 #[tauri::command]
 pub fn keychain_status(state: State<'_, AppState>) -> KeychainStatus {
@@ -50,4 +86,87 @@ pub fn set_credential_secret(
 #[tauri::command]
 pub fn delete_credential(state: State<'_, AppState>, id: Uuid) -> ApiResult<()> {
     api::delete_credential(&state, id)
+}
+
+#[tauri::command]
+pub fn list_accounts(state: State<'_, AppState>) -> ApiResult<Vec<ConnectedAccount>> {
+    publishing::list_accounts(&state)
+}
+
+#[tauri::command]
+pub async fn connect_bluesky<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    handle: String,
+) -> ApiResult<ConnectedAccount> {
+    publishing::connect_bluesky(&state, &SystemBrowser(app), handle).await
+}
+
+#[tauri::command]
+pub fn cancel_connect(state: State<'_, AppState>) {
+    publishing::cancel_connect(&state);
+}
+
+#[tauri::command]
+pub async fn disconnect_account(state: State<'_, AppState>, id: Uuid) -> ApiResult<()> {
+    publishing::disconnect_account(&state, id).await
+}
+
+/// Native file picker, then probe and store. `None` when the user closes the dialog.
+/// The UI never supplies a path itself.
+#[tauri::command]
+pub async fn choose_video<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> ApiResult<Option<Video>> {
+    let dialog = app.dialog().clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        dialog
+            .file()
+            .set_title("Choose a video")
+            .add_filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "mpg", "mpeg"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|_| ApiError::internal())?;
+    let Some(file) = picked else { return Ok(None) };
+    let path = file
+        .into_path()
+        .map_err(|_| ApiError::new(ErrorCode::Invalid, "That file cannot be opened."))?;
+    publishing::add_video(&state, path.to_string_lossy().into_owned())
+        .await
+        .map(Some)
+}
+
+#[tauri::command]
+pub fn list_videos(state: State<'_, AppState>) -> ApiResult<Vec<Video>> {
+    publishing::list_videos(&state)
+}
+
+/// Fails closed before creating jobs when the keychain is unavailable.
+#[tauri::command]
+pub fn publish_now(state: State<'_, AppState>, input: PublishInput) -> ApiResult<Vec<Job>> {
+    let ctx = publishing::runner_ctx(&state)?;
+    let jobs = publishing::publish_now(&state, input)?;
+    spawn_jobs(ctx, jobs.iter().map(|j| j.id).collect());
+    Ok(jobs)
+}
+
+#[tauri::command]
+pub fn list_jobs(state: State<'_, AppState>) -> ApiResult<Vec<Job>> {
+    publishing::list_jobs(&state)
+}
+
+#[tauri::command]
+pub fn retry_job(state: State<'_, AppState>, id: Uuid) -> ApiResult<Job> {
+    let ctx = publishing::runner_ctx(&state)?;
+    let job = publishing::retry_job(&state, id)?;
+    spawn_jobs(ctx, vec![job.id]);
+    Ok(job)
+}
+
+/// Open a published post in the browser. Only `https://bsky.app/` links pass.
+#[tauri::command]
+pub fn open_post<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, id: Uuid) -> ApiResult<()> {
+    let url = publishing::post_url(&state, id)?;
+    SystemBrowser(app)
+        .open(&url)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not open your web browser."))
 }

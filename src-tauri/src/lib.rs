@@ -17,6 +17,21 @@ fn init_logging(data_dir: &Path, level: &str) {
     let _ = tracing::subscriber::set_global_default(subscriber(appender, level));
 }
 
+/// Requeue jobs interrupted by a quit or crash and run every pending job.
+fn resume_jobs(state: &state::AppState) {
+    let ids = match publishing::resume_jobs(state) {
+        Ok(ids) => ids,
+        Err(e) => return tracing::error!(error = %e.message, "could not resume publish jobs"),
+    };
+    if ids.is_empty() {
+        return;
+    }
+    match publishing::runner_ctx(state) {
+        Ok(ctx) => commands::spawn_jobs(ctx, ids),
+        Err(e) => tracing::warn!(error = %e.message, pending = ids.len(), "pending jobs wait for the keychain"),
+    }
+}
+
 pub fn run() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -25,12 +40,15 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             init_logging(&data_dir, "info");
             let state = state::AppState::open(&data_dir)?;
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "fanout started");
+            resume_jobs(&state);
             app.manage(state);
             Ok(())
         })
@@ -43,6 +61,16 @@ pub fn run() {
             commands::create_credential,
             commands::set_credential_secret,
             commands::delete_credential,
+            commands::list_accounts,
+            commands::connect_bluesky,
+            commands::cancel_connect,
+            commands::disconnect_account,
+            commands::choose_video,
+            commands::list_videos,
+            commands::publish_now,
+            commands::list_jobs,
+            commands::retry_job,
+            commands::open_post,
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

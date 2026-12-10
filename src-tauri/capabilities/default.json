@@ -14,6 +14,16 @@
     "allow-list-credentials",
     "allow-create-credential",
     "allow-set-credential-secret",
-    "allow-delete-credential"
+    "allow-delete-credential",
+    "allow-list-accounts",
+    "allow-connect-bluesky",
+    "allow-cancel-connect",
+    "allow-disconnect-account",
+    "allow-choose-video",
+    "allow-list-videos",
+    "allow-publish-now",
+    "allow-list-jobs",
+    "allow-retry-job",
+    "allow-open-post"
   ]
 }
