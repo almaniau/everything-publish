@@ -1,8 +1,10 @@
 //! OAuth building blocks shared by every platform adapter: PKCE, state, the loopback
 //! redirect listener, browser hand-off, and DPoP (AT Protocol).
 
+pub mod atproto;
 pub mod browser;
 pub mod dpop;
+pub mod http;
 pub mod loopback;
 pub mod pkce;
 pub mod state;
