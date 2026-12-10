@@ -49,7 +49,7 @@ mod tests {
         let state = AppState::open(dir.path()).expect("open");
         assert!(dir.path().join("fanout.db").exists());
         let db = state.db.lock().expect("lock");
-        assert_eq!(db.schema_version().expect("version"), 1);
+        assert_eq!(db.schema_version().expect("version"), 2);
         // Either outcome is legitimate here; what matters is that a missing
         // keychain is recorded as an error string rather than crashing startup.
         if let Err(reason) = &state.secrets {

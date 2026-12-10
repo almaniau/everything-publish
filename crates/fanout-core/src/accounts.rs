@@ -261,6 +261,15 @@ pub fn store_tokens(
     Ok(())
 }
 
+/// Store non-secret auth metadata (JSON). Must never contain tokens.
+pub fn set_auth_meta(_db: &Db, _id: Uuid, _json: &str) -> CoreResult<()> {
+    todo!()
+}
+
+pub fn auth_meta(_db: &Db, _id: Uuid) -> CoreResult<Option<String>> {
+    todo!()
+}
+
 pub fn read_access_token(db: &Db, secrets: &dyn SecretStore, id: Uuid) -> CoreResult<Option<SecretString>> {
     if get(db, id)?.status == AccountStatus::Disconnected {
         return Ok(None);
@@ -293,6 +302,17 @@ pub fn disconnect(db: &mut Db, secrets: &dyn SecretStore, id: Uuid) -> CoreResul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_meta_round_trips_and_requires_account() {
+        let (mut db, secrets) = setup();
+        let acct = upsert_connected(&mut db, &secrets, bsky("did:plc:meta"), &tokens("a", None)).unwrap();
+        assert_eq!(auth_meta(&db, acct.id).unwrap(), None);
+        set_auth_meta(&db, acct.id, r#"{"client_id":"x"}"#).unwrap();
+        assert_eq!(auth_meta(&db, acct.id).unwrap().as_deref(), Some(r#"{"client_id":"x"}"#));
+        assert!(matches!(set_auth_meta(&db, new_id(), "{}"), Err(CoreError::NotFound(_))));
+        assert!(matches!(auth_meta(&db, new_id()), Err(CoreError::NotFound(_))));
+    }
     use crate::credentials::{self, NewClientCredential};
     use crate::secrets::{FailingSecretStore, MemorySecretStore};
     use crate::CoreError;

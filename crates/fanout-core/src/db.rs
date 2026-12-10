@@ -8,7 +8,10 @@ use std::path::Path;
 
 /// Ordered schema migrations. Append only; never edit a shipped migration.
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(include_str!("migrations/0001_init.sql"))])
+    Migrations::new(vec![
+        M::up(include_str!("migrations/0001_init.sql")),
+        M::up(include_str!("migrations/0002_auth_meta.sql")),
+    ])
 }
 
 /// An open, migrated database.
@@ -148,7 +151,7 @@ mod tests {
                 "video"
             ]
         );
-        assert_eq!(db.schema_version().expect("version"), 1);
+        assert_eq!(db.schema_version().expect("version"), 2);
     }
 
     #[test]
@@ -224,7 +227,7 @@ mod tests {
                 .expect("insert");
         }
         let db = Db::open(&path).expect("reopen");
-        assert_eq!(db.schema_version().expect("version"), 1);
+        assert_eq!(db.schema_version().expect("version"), 2);
         let n: i64 = db
             .conn()
             .query_row("SELECT count(*) FROM app_setting", [], |r| r.get(0))
