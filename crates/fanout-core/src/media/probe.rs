@@ -26,7 +26,11 @@ pub struct VideoStream {
 impl VideoStream {
     /// Width and height as displayed (rotation applied).
     pub fn display_size(&self) -> (u32, u32) {
-        todo!()
+        if self.rotation % 180 == 90 {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
     }
 }
 
@@ -47,22 +51,155 @@ pub struct MediaInfo {
 }
 
 /// Accept only absolute paths to existing regular files with a known video extension.
-pub fn validate_source_path(_raw: &str) -> CoreResult<PathBuf> {
-    todo!()
+pub fn validate_source_path(raw: &str) -> CoreResult<PathBuf> {
+    let invalid = |why: &str| CoreError::Invalid(format!("Cannot use this file: {why}."));
+    let path = Path::new(raw);
+    if raw.is_empty() || !path.is_absolute() {
+        return Err(invalid("the path must be absolute"));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !ALLOWED_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(invalid(
+            "it is not a supported video type (MP4, MOV, M4V, WebM, MKV, MPEG)",
+        ));
+    }
+    let canonical = path.canonicalize().map_err(|_| invalid("it does not exist"))?;
+    if !canonical.is_file() {
+        return Err(invalid("it is not a regular file"));
+    }
+    Ok(canonical)
 }
 
-pub fn ffprobe_args(_path: &Path) -> Vec<OsString> {
-    todo!()
+pub fn ffprobe_args(path: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        "-i",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    let mut input = OsString::from("file:");
+    input.push(path.as_os_str());
+    args.push(input);
+    args
 }
 
-pub fn parse_ffprobe(_json: &str, _size_bytes: u64) -> CoreResult<MediaInfo> {
-    let _ = (Value::Null, CoreError::Invalid(String::new()));
-    todo!()
+fn num_u32(v: &Value) -> Option<u32> {
+    match v {
+        Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
 }
 
-pub async fn probe(_ffprobe: &Path, _path: &Path) -> CoreResult<MediaInfo> {
-    let _ = PROBE_TIMEOUT;
-    todo!()
+fn ratio(s: Option<&str>) -> Option<f64> {
+    let (n, d) = s?.split_once('/')?;
+    let (n, d): (f64, f64) = (n.parse().ok()?, d.parse().ok()?);
+    (n > 0.0 && d > 0.0).then(|| n / d)
+}
+
+fn rotation(stream: &Value) -> u32 {
+    let from_matrix = stream
+        .get("side_data_list")
+        .and_then(Value::as_array)
+        .and_then(|l| l.iter().find_map(|d| d.get("rotation").and_then(Value::as_f64)));
+    let from_tag = || {
+        stream
+            .pointer("/tags/rotate")
+            .and_then(Value::as_str)
+            .and_then(|r| r.parse::<f64>().ok())
+    };
+    let degrees = from_matrix.or_else(from_tag).unwrap_or(0.0).round() as i64;
+    // Normalized to [0, 360) in 90-degree steps; values fit in u32.
+    u32::try_from(degrees.rem_euclid(360) / 90 * 90).unwrap_or(0)
+}
+
+pub fn parse_ffprobe(json: &str, size_bytes: u64) -> CoreResult<MediaInfo> {
+    let invalid = || CoreError::Invalid("This file could not be read as a video.".into());
+    let v: Value = serde_json::from_str(json).map_err(|_| invalid())?;
+    let streams = v.get("streams").and_then(Value::as_array).ok_or_else(invalid)?;
+    let format = v.get("format").ok_or_else(invalid)?;
+    let kind = |s: &Value, k: &str| s.get("codec_type").and_then(Value::as_str) == Some(k);
+    let codec = |s: &Value| {
+        s.get("codec_name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned()
+    };
+
+    let video = streams
+        .iter()
+        .find(|s| kind(s, "video") && s.pointer("/disposition/attached_pic").and_then(Value::as_i64) != Some(1))
+        .and_then(|s| {
+            Some(VideoStream {
+                codec: codec(s),
+                width: num_u32(s.get("width")?)?,
+                height: num_u32(s.get("height")?)?,
+                rotation: rotation(s),
+                fps: ratio(s.get("avg_frame_rate").and_then(Value::as_str))
+                    .or_else(|| ratio(s.get("r_frame_rate").and_then(Value::as_str))),
+            })
+        });
+    let audio = streams.iter().find(|s| kind(s, "audio")).map(|s| AudioStream {
+        codec: codec(s),
+        channels: s.get("channels").and_then(num_u32),
+        sample_rate: s.get("sample_rate").and_then(num_u32),
+    });
+    if video.is_none() && audio.is_none() {
+        return Err(invalid());
+    }
+    let duration_ms = format
+        .get("duration")
+        .and_then(Value::as_str)
+        .and_then(|d| d.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .map(|d| (d * 1000.0).round() as u64);
+    Ok(MediaInfo {
+        size_bytes,
+        duration_ms,
+        container: format
+            .get("format_name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned(),
+        video,
+        audio,
+    })
+}
+
+pub async fn probe(ffprobe: &Path, path: &Path) -> CoreResult<MediaInfo> {
+    let size_bytes = tokio::fs::metadata(path).await?.len();
+    let child = tokio::process::Command::new(ffprobe)
+        .args(ffprobe_args(path))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = match tokio::time::timeout(PROBE_TIMEOUT, child).await {
+        Err(_) => return Err(CoreError::Invalid("Reading the video took too long.".into())),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CoreError::NotFound(
+                "ffprobe was not found. Install ffmpeg or choose its location in Settings.".into(),
+            ))
+        }
+        Ok(Err(e)) => return Err(e.into()),
+        Ok(Ok(o)) => o,
+    };
+    if !output.status.success() {
+        tracing::debug!(stderr = %String::from_utf8_lossy(&output.stderr), "ffprobe failed");
+        return Err(CoreError::Invalid("This file could not be read as a video.".into()));
+    }
+    parse_ffprobe(&String::from_utf8_lossy(&output.stdout), size_bytes)
 }
 
 #[cfg(test)]
@@ -85,11 +222,17 @@ mod tests {
         assert_eq!(m.duration_ms, Some(12_346));
         assert_eq!(m.container, "mov,mp4,m4a,3gp,3g2,mj2");
         let v = m.video.unwrap();
-        assert_eq!((v.codec.as_str(), v.width, v.height, v.rotation), ("h264", 1920, 1080, 0));
+        assert_eq!(
+            (v.codec.as_str(), v.width, v.height, v.rotation),
+            ("h264", 1920, 1080, 0)
+        );
         assert!((v.fps.unwrap() - 29.97).abs() < 0.01);
         assert_eq!(v.display_size(), (1920, 1080));
         let a = m.audio.unwrap();
-        assert_eq!((a.codec.as_str(), a.channels, a.sample_rate), ("aac", Some(2), Some(48_000)));
+        assert_eq!(
+            (a.codec.as_str(), a.channels, a.sample_rate),
+            ("aac", Some(2), Some(48_000))
+        );
     }
 
     #[test]
@@ -183,11 +326,20 @@ mod tests {
     /// Real ffmpeg integration: set FANOUT_FFMPEG_TEST=1 (CI does on Linux).
     #[tokio::test]
     async fn probes_a_real_generated_clip() {
-        let (Some(ffmpeg), Some(ffprobe)) = (real_tool("ffmpeg"), real_tool("ffprobe")) else { return };
+        let (Some(ffmpeg), Some(ffprobe)) = (real_tool("ffmpeg"), real_tool("ffprobe")) else {
+            return;
+        };
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("clip.mp4");
         let status = std::process::Command::new(ffmpeg)
-            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=1"])
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=25:duration=1",
+            ])
             .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=1"])
             .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
             .arg(&out)

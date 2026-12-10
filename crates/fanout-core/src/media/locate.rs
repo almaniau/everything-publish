@@ -32,9 +32,53 @@ pub struct Search<'a> {
     pub bundled_dir: Option<&'a Path>,
 }
 
-pub fn locate(_tool: Tool, _search: &Search<'_>) -> CoreResult<PathBuf> {
-    let _ = CoreError::NotFound(String::new());
-    todo!()
+pub fn locate(tool: Tool, search: &Search<'_>) -> CoreResult<PathBuf> {
+    let name = tool.file_name();
+    let found = match search.source {
+        FfmpegSource::Custom => {
+            let ffmpeg = search
+                .custom_ffmpeg
+                .filter(|p| !p.trim().is_empty())
+                .ok_or_else(|| CoreError::NotFound("No custom ffmpeg path is set. Choose one in Settings.".into()))?;
+            let ffmpeg = PathBuf::from(ffmpeg);
+            let candidate = match tool {
+                Tool::Ffmpeg => ffmpeg,
+                Tool::Ffprobe => ffmpeg.with_file_name(&name),
+            };
+            is_executable(&candidate).then_some(candidate)
+        }
+        FfmpegSource::Bundled => in_dir(search.bundled_dir, &name),
+        FfmpegSource::System => on_path(search.path_env, &name),
+        FfmpegSource::Auto => in_dir(search.bundled_dir, &name).or_else(|| on_path(search.path_env, &name)),
+    };
+    found.ok_or_else(|| {
+        CoreError::NotFound(format!(
+            "{name} was not found. Install ffmpeg or choose its location in Settings."
+        ))
+    })
+}
+
+fn in_dir(dir: Option<&Path>, name: &str) -> Option<PathBuf> {
+    dir.map(|d| d.join(name)).filter(|p| is_executable(p))
+}
+
+fn on_path(path_env: Option<&OsStr>, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(path_env?)
+        .map(|d| d.join(name))
+        .find(|p| is_executable(p))
+}
+
+fn is_executable(p: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(p) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 #[cfg(test)]
@@ -58,7 +102,12 @@ mod tests {
     }
 
     fn search(source: FfmpegSource) -> Search<'static> {
-        Search { source, custom_ffmpeg: None, path_env: None, bundled_dir: None }
+        Search {
+            source,
+            custom_ffmpeg: None,
+            path_env: None,
+            bundled_dir: None,
+        }
     }
 
     #[test]
@@ -67,15 +116,24 @@ mod tests {
         let ffmpeg = make_tool(dir.path(), Tool::Ffmpeg, true);
         let ffprobe = make_tool(dir.path(), Tool::Ffprobe, true);
         let custom = ffmpeg.to_string_lossy().to_string();
-        let s = Search { custom_ffmpeg: Some(&custom), ..search(FfmpegSource::Custom) };
+        let s = Search {
+            custom_ffmpeg: Some(&custom),
+            ..search(FfmpegSource::Custom)
+        };
         assert_eq!(locate(Tool::Ffmpeg, &s).unwrap(), ffmpeg);
         assert_eq!(locate(Tool::Ffprobe, &s).unwrap(), ffprobe);
     }
 
     #[test]
     fn custom_without_path_or_missing_file_is_not_found() {
-        assert!(matches!(locate(Tool::Ffmpeg, &search(FfmpegSource::Custom)), Err(CoreError::NotFound(_))));
-        let s = Search { custom_ffmpeg: Some("/definitely/not/here/ffmpeg"), ..search(FfmpegSource::Custom) };
+        assert!(matches!(
+            locate(Tool::Ffmpeg, &search(FfmpegSource::Custom)),
+            Err(CoreError::NotFound(_))
+        ));
+        let s = Search {
+            custom_ffmpeg: Some("/definitely/not/here/ffmpeg"),
+            ..search(FfmpegSource::Custom)
+        };
         assert!(matches!(locate(Tool::Ffprobe, &s), Err(CoreError::NotFound(_))));
     }
 
@@ -84,10 +142,16 @@ mod tests {
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let expected = make_tool(b.path(), Tool::Ffprobe, true);
         let path_env = std::env::join_paths([a.path(), b.path()]).unwrap();
-        let s = Search { path_env: Some(&path_env), ..search(FfmpegSource::System) };
+        let s = Search {
+            path_env: Some(&path_env),
+            ..search(FfmpegSource::System)
+        };
         assert_eq!(locate(Tool::Ffprobe, &s).unwrap(), expected);
         let empty = OsString::new();
-        let s = Search { path_env: Some(&empty), ..search(FfmpegSource::System) };
+        let s = Search {
+            path_env: Some(&empty),
+            ..search(FfmpegSource::System)
+        };
         assert!(matches!(locate(Tool::Ffprobe, &s), Err(CoreError::NotFound(_))));
     }
 
@@ -98,19 +162,33 @@ mod tests {
         make_tool(a.path(), Tool::Ffmpeg, false);
         let expected = make_tool(b.path(), Tool::Ffmpeg, true);
         let path_env = std::env::join_paths([a.path(), b.path()]).unwrap();
-        let s = Search { path_env: Some(&path_env), ..search(FfmpegSource::System) };
+        let s = Search {
+            path_env: Some(&path_env),
+            ..search(FfmpegSource::System)
+        };
         assert_eq!(locate(Tool::Ffmpeg, &s).unwrap(), expected);
     }
 
     #[test]
     fn bundled_requires_a_sidecar_and_auto_falls_back_to_path() {
-        assert!(matches!(locate(Tool::Ffmpeg, &search(FfmpegSource::Bundled)), Err(CoreError::NotFound(_))));
+        assert!(matches!(
+            locate(Tool::Ffmpeg, &search(FfmpegSource::Bundled)),
+            Err(CoreError::NotFound(_))
+        ));
         let (bundle, sys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let on_path = make_tool(sys.path(), Tool::Ffmpeg, true);
         let path_env = std::env::join_paths([sys.path()]).unwrap();
-        let auto = Search { path_env: Some(&path_env), bundled_dir: Some(bundle.path()), ..search(FfmpegSource::Auto) };
+        let auto = Search {
+            path_env: Some(&path_env),
+            bundled_dir: Some(bundle.path()),
+            ..search(FfmpegSource::Auto)
+        };
         assert_eq!(locate(Tool::Ffmpeg, &auto).unwrap(), on_path);
         let bundled = make_tool(bundle.path(), Tool::Ffmpeg, true);
-        assert_eq!(locate(Tool::Ffmpeg, &auto).unwrap(), bundled, "bundled wins in auto mode");
+        assert_eq!(
+            locate(Tool::Ffmpeg, &auto).unwrap(),
+            bundled,
+            "bundled wins in auto mode"
+        );
     }
 }
