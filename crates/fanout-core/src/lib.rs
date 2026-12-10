@@ -9,6 +9,7 @@ pub mod db;
 pub mod error;
 pub mod ids;
 pub mod logging;
+pub mod media;
 pub mod oauth;
 pub mod platform;
 pub mod redact;
