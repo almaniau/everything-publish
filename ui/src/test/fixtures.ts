@@ -1,4 +1,4 @@
-import type { AppSettings, ClientCredential, PlatformInfo } from '../lib/ipc';
+import type { AppSettings, ClientCredential, ConnectedAccount, Job, PlatformInfo, Video } from '../lib/ipc';
 
 export const defaultSettings: AppSettings = {
   catchup_policy: 'ask',
@@ -34,4 +34,58 @@ export const ytCredential: ClientCredential = {
   instance_url: null,
   created_at: '2026-12-10T20:00:00Z',
   updated_at: '2026-12-10T20:00:00Z',
+};
+
+export const blueskyAccount: ConnectedAccount = {
+  id: '01930000-0000-7000-8000-0000000000a1',
+  platform: 'bluesky',
+  credential_id: null,
+  remote_account_id: 'did:plc:alice123',
+  handle: 'alice.test',
+  display_name: null,
+  server_url: 'https://pds.example',
+  scopes_granted: ['atproto', 'transition:generic'],
+  access_expires_at: '2026-12-10T21:00:00Z',
+  refresh_expires_at: null,
+  status: 'active',
+  created_at: '2026-12-10T20:00:00Z',
+  updated_at: '2026-12-10T20:00:00Z',
+};
+
+export const video: Video = {
+  id: '01930000-0000-7000-8000-0000000000b1',
+  source_path: '/home/me/clip.mp4',
+  file_name: 'clip.mp4',
+  size_bytes: 1_048_576,
+  duration_ms: 12_500,
+  width: 1080,
+  height: 1920,
+  fps: 30,
+  vcodec: 'h264',
+  acodec: 'aac',
+  title: 'clip',
+  description: '',
+  hashtags: [],
+  created_at: '2026-12-10T20:00:00Z',
+};
+
+export const job: Job = {
+  id: '01930000-0000-7000-8000-0000000000c1',
+  batch_id: '01930000-0000-7000-8000-0000000000c0',
+  video_id: video.id,
+  account_id: blueskyAccount.id,
+  platform: 'bluesky',
+  account_handle: 'alice.test',
+  video_title: 'clip',
+  status: 'processing',
+  phase: 'uploading',
+  progress_pct: 40,
+  attempt: 1,
+  remote_id: null,
+  remote_url: null,
+  error_code: null,
+  error_message: null,
+  created_at: '2026-12-10T20:00:00Z',
+  updated_at: '2026-12-10T20:00:05Z',
+  published_at: null,
 };

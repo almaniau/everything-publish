@@ -1,0 +1,78 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { job } from '../test/fixtures';
+
+const api = { listJobs: vi.fn(), retryJob: vi.fn(), openPost: vi.fn() };
+vi.mock('../lib/ipc', async (orig) => ({ ...(await orig<typeof import('../lib/ipc')>()), api }));
+
+const { DashboardPage } = await import('./DashboardPage');
+const { IpcError } = await import('../lib/ipc');
+
+const failed = {
+  ...job,
+  id: '01930000-0000-7000-8000-0000000000c2',
+  status: 'failed' as const,
+  phase: null,
+  progress_pct: null,
+  error_code: 'transient',
+  error_message: 'Bluesky is unavailable.',
+};
+const published = {
+  ...job,
+  id: '01930000-0000-7000-8000-0000000000c3',
+  status: 'published' as const,
+  phase: null,
+  progress_pct: 100,
+  remote_url: 'https://bsky.app/profile/did:plc:alice123/post/3k',
+};
+
+beforeEach(() => {
+  Object.values(api).forEach((f) => f.mockReset());
+  api.listJobs.mockResolvedValue([job, failed, published]);
+  api.retryJob.mockResolvedValue({ ...failed, status: 'pending' });
+  api.openPost.mockResolvedValue(undefined);
+});
+
+describe('DashboardPage', () => {
+  it('shows each job with its status and progress', async () => {
+    render(<DashboardPage pollMs={60_000} />);
+    const rows = await screen.findAllByRole('row');
+    expect(rows).toHaveLength(4);
+    expect(rows[1]).toHaveTextContent(/uploading/i);
+    expect(within(rows[1]).getByRole('progressbar')).toHaveAttribute('value', '40');
+    expect(rows[2]).toHaveTextContent('Bluesky is unavailable.');
+    expect(rows[3]).toHaveTextContent(/published/i);
+  });
+
+  it('shows an empty state', async () => {
+    api.listJobs.mockResolvedValue([]);
+    render(<DashboardPage pollMs={60_000} />);
+    expect(await screen.findByText(/no posts yet/i)).toBeInTheDocument();
+  });
+
+  it('retries failed jobs and opens published posts', async () => {
+    const user = userEvent.setup();
+    render(<DashboardPage pollMs={60_000} />);
+    await user.click(await screen.findByRole('button', { name: /retry/i }));
+    expect(api.retryJob).toHaveBeenCalledWith(failed.id);
+    await waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole('button', { name: /open post/i }));
+    expect(api.openPost).toHaveBeenCalledWith(published.id);
+  });
+
+  it('polls for updates', async () => {
+    render(<DashboardPage pollMs={10} />);
+    await waitFor(() => expect(api.listJobs.mock.calls.length).toBeGreaterThanOrEqual(3));
+  });
+
+  it('shows errors from loading and actions', async () => {
+    api.listJobs.mockRejectedValueOnce(new IpcError('internal', 'db down'));
+    const user = userEvent.setup();
+    render(<DashboardPage pollMs={60_000} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('db down');
+    api.openPost.mockRejectedValue(new IpcError('invalid', 'Not a Bluesky address.'));
+    await user.click(await screen.findByRole('button', { name: /open post/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not a Bluesky address.');
+  });
+});
