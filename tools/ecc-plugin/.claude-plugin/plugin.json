@@ -1,0 +1,8 @@
+{
+  "name": "ecc",
+  "version": "2.2.3-fanout.1",
+  "description": "Minimal subset of ECC (everything-claude-code): the /ecc:plan command and the tdd-workflow skill only. No hooks, agents, MCP servers, or scripts.",
+  "author": { "name": "Affaan Mustafa" },
+  "repository": "https://github.com/affaan-m/ECC",
+  "license": "MIT"
+}

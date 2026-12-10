@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "ecc-local": {
+      "source": {
+        "source": "directory",
+        "path": "./tools/ecc-plugin"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "ecc@ecc-local": true
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "ecc-local",
+  "owner": { "name": "fanout" },
+  "metadata": { "description": "Local, vendored subset of ECC for this repository." },
+  "plugins": [
+    {
+      "name": "ecc",
+      "source": "./",
+      "description": "ECC /ecc:plan command and tdd-workflow skill, vendored from affaan-m/ECC at commit 4adeee6 (MIT). No hooks.",
+      "version": "2.2.3-fanout.1",
+      "license": "MIT"
+    }
+  ]
+}
