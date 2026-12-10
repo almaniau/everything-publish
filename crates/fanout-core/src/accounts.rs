@@ -262,12 +262,26 @@ pub fn store_tokens(
 }
 
 /// Store non-secret auth metadata (JSON). Must never contain tokens.
-pub fn set_auth_meta(_db: &Db, _id: Uuid, _json: &str) -> CoreResult<()> {
-    todo!()
+pub fn set_auth_meta(db: &Db, id: Uuid, json: &str) -> CoreResult<()> {
+    let n = db.conn().execute(
+        "UPDATE connected_account SET auth_meta_json = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id.to_string(), json, now_rfc3339()],
+    )?;
+    if n == 0 {
+        return Err(CoreError::NotFound(format!("account {id}")));
+    }
+    Ok(())
 }
 
-pub fn auth_meta(_db: &Db, _id: Uuid) -> CoreResult<Option<String>> {
-    todo!()
+pub fn auth_meta(db: &Db, id: Uuid) -> CoreResult<Option<String>> {
+    db.conn()
+        .query_row(
+            "SELECT auth_meta_json FROM connected_account WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| CoreError::NotFound(format!("account {id}")))
 }
 
 pub fn read_access_token(db: &Db, secrets: &dyn SecretStore, id: Uuid) -> CoreResult<Option<SecretString>> {
@@ -309,8 +323,14 @@ mod tests {
         let acct = upsert_connected(&mut db, &secrets, bsky("did:plc:meta"), &tokens("a", None)).unwrap();
         assert_eq!(auth_meta(&db, acct.id).unwrap(), None);
         set_auth_meta(&db, acct.id, r#"{"client_id":"x"}"#).unwrap();
-        assert_eq!(auth_meta(&db, acct.id).unwrap().as_deref(), Some(r#"{"client_id":"x"}"#));
-        assert!(matches!(set_auth_meta(&db, new_id(), "{}"), Err(CoreError::NotFound(_))));
+        assert_eq!(
+            auth_meta(&db, acct.id).unwrap().as_deref(),
+            Some(r#"{"client_id":"x"}"#)
+        );
+        assert!(matches!(
+            set_auth_meta(&db, new_id(), "{}"),
+            Err(CoreError::NotFound(_))
+        ));
         assert!(matches!(auth_meta(&db, new_id()), Err(CoreError::NotFound(_))));
     }
     use crate::credentials::{self, NewClientCredential};

@@ -29,26 +29,87 @@ pub struct RunnerCtx {
     pub poll: PollPolicy,
 }
 
+fn with_db<T>(ctx: &RunnerCtx, f: impl FnOnce(&Db) -> CoreResult<T>) -> CoreResult<T> {
+    let guard = ctx
+        .db
+        .lock()
+        .map_err(|_| CoreError::Invalid("the local database is unavailable".into()))?;
+    f(&guard)
+}
+
+fn checkpoint_of(ctx: &RunnerCtx, job_id: Uuid) -> Checkpoint {
+    with_db(ctx, |db| jobs::get(db, job_id))
+        .ok()
+        .and_then(|j| serde_json::from_str(&j.checkpoint_json).ok())
+        .unwrap_or_default()
+}
+
 /// Run a pending job to completion. Returns the final status. A job someone else already
 /// claimed is left alone and its current status returned.
-pub async fn run_job(_ctx: &RunnerCtx, _job_id: Uuid) -> CoreResult<JobStatus> {
-    let _ = (
-        PathBuf::new(),
-        AccountStatus::Active,
-        accounts::get,
-        Api::<'static>::get_post,
-        fresh_session,
-        post::validate,
-        publish,
-        Checkpoint::default(),
-        PostInput::clone,
-        Phase::Uploading,
-        PublishError::NeedsReauth,
-        CoreError::Invalid(String::new()),
-        jobs::claim,
-        videos::get,
-    );
-    todo!()
+pub async fn run_job(ctx: &RunnerCtx, job_id: Uuid) -> CoreResult<JobStatus> {
+    if !with_db(ctx, |db| jobs::claim(db, job_id))? {
+        return Ok(with_db(ctx, |db| jobs::get(db, job_id))?.status);
+    }
+    let (job, video) = with_db(ctx, |db| {
+        let job = jobs::get(db, job_id)?;
+        let video = videos::get(db, job.video_id)?;
+        Ok((job, video))
+    })?;
+    let outcome = attempt(ctx, &job, &video).await;
+    with_db(ctx, |db| match outcome {
+        Ok((uri, url)) => {
+            jobs::mark_published(db, job_id, &uri, &url)?;
+            Ok(JobStatus::Published)
+        }
+        Err(e) => {
+            if e == PublishError::NeedsReauth {
+                accounts::set_status(db, job.account_id, AccountStatus::NeedsReauth)?;
+            }
+            tracing::info!(job = %job_id, code = e.code(), "publish job did not complete");
+            jobs::mark_error(db, job_id, &e)
+        }
+    })
+}
+
+async fn attempt(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<(String, String), PublishError> {
+    if job.platform != "bluesky" {
+        return Err(PublishError::Validation(format!(
+            "Publishing to {} is not available yet.",
+            job.platform
+        )));
+    }
+    let issues = post::validate(&job.metadata.text, job.metadata.alt.as_deref(), &video.media_info());
+    if !issues.is_empty() {
+        return Err(PublishError::Validation(issues.join(" ")));
+    }
+    let input = PostInput {
+        text: job.metadata.text.clone(),
+        alt: job.metadata.alt.clone(),
+        path: PathBuf::from(&video.source_path),
+        aspect: video.width.zip(video.height),
+    };
+    let api = Api {
+        http: &ctx.http,
+        nonces: &ctx.nonces,
+        endpoints: &ctx.endpoints,
+    };
+    let mut sink = DbProgress {
+        db: ctx.db.clone(),
+        job_id: job.id,
+    };
+    let secrets = ctx.secrets.as_ref();
+
+    let session = fresh_session(&ctx.http, &ctx.nonces, &ctx.db, secrets, job.account_id, false).await?;
+    let first = publish(&api, &session, &input, checkpoint_of(ctx, job.id), &ctx.poll, &mut sink).await;
+    let published = match first {
+        // The access token can expire during a long upload: refresh once and resume.
+        Err(PublishError::NeedsReauth) => {
+            let session = fresh_session(&ctx.http, &ctx.nonces, &ctx.db, secrets, job.account_id, true).await?;
+            publish(&api, &session, &input, checkpoint_of(ctx, job.id), &ctx.poll, &mut sink).await?
+        }
+        other => other?,
+    };
+    Ok((published.uri, published.url))
 }
 
 /// Persists checkpoints and progress to SQLite.
@@ -58,9 +119,17 @@ struct DbProgress {
 }
 
 impl Progress for DbProgress {
-    fn checkpoint(&mut self, _phase: Phase, _cp: &Checkpoint) -> Result<(), PublishError> {
-        let _ = (&self.db, self.job_id);
-        todo!()
+    fn checkpoint(&mut self, phase: Phase, cp: &Checkpoint) -> Result<(), PublishError> {
+        let fail = |e: String| PublishError::Transient(format!("could not save progress: {e}"));
+        let json = serde_json::to_string(cp).map_err(|e| fail(e.to_string()))?;
+        let db = self.db.lock().map_err(|_| fail("database unavailable".into()))?;
+        jobs::save_checkpoint(&db, self.job_id, phase, &json).map_err(|e| fail(e.to_string()))
+    }
+
+    fn progress(&mut self, pct: u8) {
+        if let Ok(db) = self.db.lock() {
+            let _ = jobs::set_progress(&db, self.job_id, pct);
+        }
     }
 }
 
@@ -100,23 +169,51 @@ mod tests {
             size_bytes: 256,
             duration_ms: Some(duration_ms),
             container: "mp4".into(),
-            video: Some(VideoStream { codec: "h264".into(), width: 1080, height: 1920, rotation: 0, fps: Some(30.0) }),
+            video: Some(VideoStream {
+                codec: "h264".into(),
+                width: 1080,
+                height: 1920,
+                rotation: 0,
+                fps: Some(30.0),
+            }),
             audio: None,
         };
         let video = videos::insert(&db, &file, &media).unwrap().id;
-        let job = jobs::create_now(&mut db, video, &[(account, ResolvedMetadata { text: "Hello #fanout".into(), alt: None })])
-            .unwrap()
-            .remove(0)
-            .id;
+        let job = jobs::create_now(
+            &mut db,
+            video,
+            &[(
+                account,
+                ResolvedMetadata {
+                    text: "Hello #fanout".into(),
+                    alt: None,
+                },
+            )],
+        )
+        .unwrap()
+        .remove(0)
+        .id;
         let ctx = RunnerCtx {
             db: Arc::new(Mutex::new(db)),
             secrets,
             http: client(),
             nonces: Arc::new(NonceStore::default()),
-            endpoints: Endpoints { video_service: Url::parse(&w.base()).unwrap(), allow_insecure: true },
-            poll: PollPolicy { interval: Duration::from_millis(5), max_wait: Duration::from_secs(2) },
+            endpoints: Endpoints {
+                video_service: Url::parse(&w.base()).unwrap(),
+                allow_insecure: true,
+            },
+            poll: PollPolicy {
+                interval: Duration::from_millis(5),
+                max_wait: Duration::from_secs(2),
+            },
         };
-        Setup { w, ctx, job, account, _dir: dir }
+        Setup {
+            w,
+            ctx,
+            job,
+            account,
+            _dir: dir,
+        }
     }
 
     async fn mount_publish_path(w: &World) {
@@ -125,11 +222,17 @@ mod tests {
             .mount(&w.server)
             .await;
         Mock::given(path("/xrpc/app.bsky.video.uploadVideo"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jobStatus":{"jobId":"j1","state":"JOB_STATE_CREATED"}})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jobStatus":{"jobId":"j1","state":"JOB_STATE_CREATED"}})),
+            )
             .mount(&w.server)
             .await;
         Mock::given(path("/xrpc/app.bsky.video.getJobStatus"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jobStatus":{"jobId":"j1","state":"JOB_STATE_COMPLETED","blob":blob()}})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jobStatus":{"jobId":"j1","state":"JOB_STATE_COMPLETED","blob":blob()}})),
+            )
             .mount(&w.server)
             .await;
         Mock::given(path("/xrpc/com.atproto.repo.getRecord"))
@@ -143,11 +246,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn job_future_is_send_so_the_app_can_spawn_it() {
+        fn assert_send<T: Send>(_: &T) {}
+        let s = setup(5_000, 3600).await;
+        let fut = run_job(&s.ctx, s.job);
+        assert_send(&fut);
+        drop(fut);
+    }
+
+    #[tokio::test]
     async fn publishes_and_records_link() {
         let s = setup(5_000, 3600).await;
         mount_publish_path(&s.w).await;
         Mock::given(path("/xrpc/com.atproto.repo.createRecord"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"uri":"at://did/app.bsky.feed.post/k","cid":"c"})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"uri":"at://did/app.bsky.feed.post/k","cid":"c"})),
+            )
             .expect(1)
             .mount(&s.w.server)
             .await;
@@ -155,10 +269,17 @@ mod tests {
         let j = job(&s);
         assert_eq!(j.status, JobStatus::Published);
         assert_eq!(j.remote_id.as_deref(), Some("at://did/app.bsky.feed.post/k"));
-        assert!(j.remote_url.unwrap().starts_with(&format!("https://bsky.app/profile/{DID}/post/")));
+        assert!(j
+            .remote_url
+            .unwrap()
+            .starts_with(&format!("https://bsky.app/profile/{DID}/post/")));
         let cp: Checkpoint = serde_json::from_str(&j.checkpoint_json).unwrap();
         assert!(cp.rkey.is_some() && cp.blob.is_some() && cp.uri.is_some());
-        assert_eq!(run_job(&s.ctx, s.job).await.unwrap(), JobStatus::Published, "rerun is a no-op");
+        assert_eq!(
+            run_job(&s.ctx, s.job).await.unwrap(),
+            JobStatus::Published,
+            "rerun is a no-op"
+        );
     }
 
     #[tokio::test]
@@ -193,7 +314,14 @@ mod tests {
             .mount(&s.w.server)
             .await;
         assert_eq!(run_job(&s.ctx, s.job).await.unwrap(), JobStatus::Published);
-        let uploads = s.w.server.received_requests().await.unwrap().iter().filter(|r| r.url.path().ends_with("uploadVideo")).count();
+        let uploads =
+            s.w.server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.url.path().ends_with("uploadVideo"))
+                .count();
         assert_eq!(uploads, 1, "resumed from checkpoint, no second upload");
     }
 

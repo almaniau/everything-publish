@@ -38,33 +38,121 @@ impl Video {
             duration_ms: self.duration_ms,
             container: String::new(),
             video: match (self.width, self.height, &self.vcodec) {
-                (Some(width), Some(height), Some(codec)) => {
-                    Some(VideoStream { codec: codec.clone(), width, height, rotation: 0, fps: self.fps })
-                }
+                (Some(width), Some(height), Some(codec)) => Some(VideoStream {
+                    codec: codec.clone(),
+                    width,
+                    height,
+                    rotation: 0,
+                    fps: self.fps,
+                }),
                 _ => None,
             },
-            audio: self.acodec.clone().map(|codec| AudioStream { codec, channels: None, sample_rate: None }),
+            audio: self.acodec.clone().map(|codec| AudioStream {
+                codec,
+                channels: None,
+                sample_rate: None,
+            }),
         }
     }
 }
 
-pub fn insert(_db: &Db, _path: &Path, _media: &MediaInfo) -> CoreResult<Video> {
-    let _ = (params![], new_id, now_rfc3339, CoreError::Invalid(String::new()));
-    todo!()
+const SELECT: &str = "SELECT id, source_path, size_bytes, duration_ms, width, height, fps, vcodec, acodec, title,
+    description, hashtags_json, created_at FROM video";
+
+fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Video> {
+    let source_path: String = r.get(1)?;
+    let file_name = Path::new(&source_path)
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let hashtags: String = r.get(11)?;
+    let to_u32 = |v: Option<i64>| v.and_then(|n| u32::try_from(n).ok());
+    Ok(Video {
+        id: parse_col(r, 0)?,
+        source_path,
+        file_name,
+        size_bytes: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+        duration_ms: r.get::<_, Option<i64>>(3)?.and_then(|n| u64::try_from(n).ok()),
+        width: to_u32(r.get(4)?),
+        height: to_u32(r.get(5)?),
+        fps: r.get(6)?,
+        vcodec: r.get(7)?,
+        acodec: r.get(8)?,
+        title: r.get(9)?,
+        description: r.get(10)?,
+        hashtags: serde_json::from_str(&hashtags).unwrap_or_default(),
+        created_at: r.get(12)?,
+    })
 }
 
-pub fn get(_db: &Db, _id: Uuid) -> CoreResult<Video> {
-    todo!()
+/// Store a probed source. Width and height are stored as displayed (rotation applied).
+pub fn insert(db: &Db, path: &Path, media: &MediaInfo) -> CoreResult<Video> {
+    let id = new_id();
+    let now = now_rfc3339();
+    let title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (width, height) = media.video.as_ref().map(VideoStream::display_size).unzip();
+    let size = i64::try_from(media.size_bytes).map_err(|_| CoreError::Invalid("file too large".into()))?;
+    let duration = media.duration_ms.and_then(|d| i64::try_from(d).ok());
+    db.conn().execute(
+        "INSERT INTO video (id, source_path, size_bytes, duration_ms, width, height, rotation, fps, vcodec, acodec,
+         title, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+        params![
+            id.to_string(),
+            path.to_string_lossy(),
+            size,
+            duration,
+            width,
+            height,
+            media.video.as_ref().map_or(0, |v| v.rotation),
+            media.video.as_ref().and_then(|v| v.fps),
+            media.video.as_ref().map(|v| v.codec.clone()),
+            media.audio.as_ref().map(|a| a.codec.clone()),
+            title,
+            now
+        ],
+    )?;
+    get(db, id)
+}
+
+pub fn get(db: &Db, id: Uuid) -> CoreResult<Video> {
+    db.conn()
+        .query_row(&format!("{SELECT} WHERE id = ?1"), [id.to_string()], from_row)
+        .optional()?
+        .ok_or_else(|| CoreError::NotFound(format!("video {id}")))
 }
 
 /// Newest first.
-pub fn list(_db: &Db) -> CoreResult<Vec<Video>> {
-    let _ = parse_col::<Uuid>;
-    todo!()
+pub fn list(db: &Db) -> CoreResult<Vec<Video>> {
+    let mut stmt = db
+        .conn()
+        .prepare(&format!("{SELECT} ORDER BY created_at DESC, id DESC"))?;
+    let rows = stmt.query_map([], from_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-pub fn update_metadata(_db: &Db, _id: Uuid, _title: &str, _description: &str, _hashtags: &[String]) -> CoreResult<Video> {
-    todo!()
+pub fn update_metadata(db: &Db, id: Uuid, title: &str, description: &str, hashtags: &[String]) -> CoreResult<Video> {
+    let title = title.trim();
+    if title.chars().count() > 300
+        || description.chars().count() > 10_000
+        || hashtags.len() > 30
+        || hashtags.iter().any(|t| t.chars().count() > 100)
+    {
+        return Err(CoreError::Invalid(
+            "Title, description, or hashtags are too long.".into(),
+        ));
+    }
+    let tags = serde_json::to_string(hashtags).map_err(|e| CoreError::Invalid(e.to_string()))?;
+    let n = db.conn().execute(
+        "UPDATE video SET title = ?2, description = ?3, hashtags_json = ?4, updated_at = ?5 WHERE id = ?1",
+        params![id.to_string(), title, description, tags, now_rfc3339()],
+    )?;
+    if n == 0 {
+        return Err(CoreError::NotFound(format!("video {id}")));
+    }
+    get(db, id)
 }
 
 #[cfg(test)]
@@ -76,8 +164,18 @@ mod tests {
             size_bytes: 1234,
             duration_ms: Some(5000),
             container: "mp4".into(),
-            video: Some(VideoStream { codec: "h264".into(), width: 1920, height: 1080, rotation: 90, fps: Some(30.0) }),
-            audio: Some(AudioStream { codec: "aac".into(), channels: Some(2), sample_rate: Some(48000) }),
+            video: Some(VideoStream {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                rotation: 90,
+                fps: Some(30.0),
+            }),
+            audio: Some(AudioStream {
+                codec: "aac".into(),
+                channels: Some(2),
+                sample_rate: Some(48000),
+            }),
         }
     }
 
@@ -122,7 +220,13 @@ mod tests {
         assert_eq!((u.title.as_str(), u.description.as_str()), ("Title", "Desc"));
         assert_eq!(u.hashtags, tags);
         let too_long = "x".repeat(10_001);
-        assert!(matches!(update_metadata(&db, v.id, "t", &too_long, &[]), Err(CoreError::Invalid(_))));
-        assert!(matches!(update_metadata(&db, new_id(), "t", "d", &[]), Err(CoreError::NotFound(_))));
+        assert!(matches!(
+            update_metadata(&db, v.id, "t", &too_long, &[]),
+            Err(CoreError::Invalid(_))
+        ));
+        assert!(matches!(
+            update_metadata(&db, new_id(), "t", "d", &[]),
+            Err(CoreError::NotFound(_))
+        ));
     }
 }
