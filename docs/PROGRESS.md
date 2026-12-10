@@ -1,8 +1,8 @@
 # Progress and handoff
 
-Last updated: 2026-12-10, end of Phase 1. Written before a planned `/compact`
-(strategic-compact skill): everything needed to continue is in this file,
-`docs/PLAN.md`, and `CLAUDE.md`.
+Last updated: 2026-12-10, end of Phase 2 (branch `phase-2-bluesky`, not yet merged).
+Everything needed to continue is in this file, `docs/PLAN.md`, `CLAUDE.md`, and
+`docs/tdd/phase-2-bluesky.tdd.md`.
 
 ## Decisions in force
 
@@ -23,6 +23,10 @@ Last updated: 2026-12-10, end of Phase 1. Written before a planned `/compact`
 | App (`src-tauri`) | `api` (testable command logic, error mapping hides internals), `state`, `commands`, app-manifest permission allowlist. 15 tests, 97.2% lines (glue excluded) |
 | UI (`ui`) | `lib/ipc.ts` (strict zod schemas), Settings page: keychain banner, settings form, developer-credentials panel. 35 tests, 98.5% lines, 90.5% branches |
 | Smoke | Production-mode binary launched under Xvfb with a test keyring; settings page rendered through permission-gated IPC with the real CSP |
+| Phase 2 core | `oauth/{pkce,state,loopback,browser,dpop,http,atproto}`, `media/{locate,probe}`, `adapters/bluesky/{post,api,publish,auth}`, `videos`, `jobs`, `runner`, migration 0002 (`auth_meta_json`) |
+| Phase 2 app | `publishing.rs` (testable command logic), 10 new commands, opener and dialog plugins (Rust-side only), job resume on launch |
+| Phase 2 UI | Compose (grapheme counter), Dashboard (polling, retry, open post), Accounts (connect, cancel, disconnect), nav |
+| Phase 2 checks | 237 Rust tests, 95.19% lines; 63 UI tests, 99.27% lines / 91.12% branches; smoke launch OK. Evidence: `docs/tdd/phase-2-bluesky.tdd.md` |
 
 ## Environment notes (non-obvious)
 
@@ -31,17 +35,20 @@ Last updated: 2026-12-10, end of Phase 1. Written before a planned `/compact`
 - Headless Linux keychain: a fresh gnome-keyring has no `login` collection and prompts to create one. `scripts/with-linux-keyring.sh` pre-creates a plaintext test keyring in a temp `XDG_DATA_HOME`.
 - With an app manifest in `build.rs`, every command needs an `allow-<cmd>` entry in `capabilities/default.json`; a unit test enforces that.
 - `tauri::generate_context!` needs `dist/` to exist: run `npm run build` (or create `dist/index.html`) before `cargo build`.
+- `FANOUT_FFMPEG_TEST=1` enables tests that run real ffmpeg/ffprobe (CI Linux sets it).
+- atproto OAuth is hand-written (`atrium-oauth` rejected: pre-1.0, native-tls, store adapters). `reqwest` 0.12 + rustls; 0.13 defaults to aws-lc-rs.
+- p256 0.14 / ecdsa 0.17 API: `to_sec1_point(false)`, `SigningKey::from_slice`.
+- Async Tauri commands must not hold a `MutexGuard` across `.await`; bind guards in blocks.
 
 ## Not done / open
 
-- No git commit yet (user has not asked). No remote repository exists; the container is ephemeral.
+- Repo: `almaniau/everything-publish` (public; the user can make it private in GitHub settings). Phase 2 is on branch `phase-2-bluesky`; no PR opened.
+- No live Bluesky run yet (see Known gaps in the evidence report): verify `transition:generic` allows `getServiceAuth` for video upload, and the 409 `already_exists` body.
+- Not done: app password opt-in, `getUploadLimits` pre-check, runner concurrency cap (`max_upload_concurrency`).
 - `cargo deny check licenses bans`: passes locally (only duplicate-version warnings from Tauri transitive deps). Advisories check runs in CI.
 - UI E2E (tauri-driver) not set up yet; planned with the stub platform in Phase 3.
 
-## Next: Phase 2 (Bluesky end to end)
+## Next: Phase 3
 
-Files per PLAN.md section 9: `oauth/{pkce,state,loopback,browser,dpop,atproto}.rs`,
-`media/{locate,probe}.rs`, `adapters/bluesky/*`, `commands/{accounts,videos,jobs}`,
-UI Accounts, Compose, and Dashboard. Start with failing tests for loopback hardening
-(wrong Host, wrong state, replay, timeout) and PKCE vectors (RFC 7636 appendix B).
-Evaluate the `atrium-oauth` crate before writing DPoP by hand.
+PLAN.md "Phase 3: Adapter abstraction, Mastodon, stub platform, E2E harness" (tauri-driver).
+Before that, a live Bluesky end-to-end run with the user's account.
