@@ -17,12 +17,22 @@ pub struct Pkce {
 impl Pkce {
     /// Standard S256: challenge = base64url(sha256(verifier)).
     pub fn generate() -> Self {
-        todo!()
+        let verifier = new_verifier();
+        let challenge = s256_challenge(&verifier);
+        Self {
+            verifier: SecretString::new(verifier),
+            challenge,
+        }
     }
 
     /// TikTok variant: challenge = hex(sha256(verifier)).
     pub fn generate_hex() -> Self {
-        todo!()
+        let verifier = new_verifier();
+        let challenge = s256_challenge_hex(&verifier);
+        Self {
+            verifier: SecretString::new(verifier),
+            challenge,
+        }
     }
 
     pub fn verifier(&self) -> &SecretString {
@@ -34,20 +44,19 @@ impl Pkce {
     }
 }
 
-pub fn s256_challenge(_verifier: &str) -> String {
-    todo!()
+pub fn s256_challenge(verifier: &str) -> String {
+    b64url(&sha256(verifier))
 }
 
-pub fn s256_challenge_hex(_verifier: &str) -> String {
-    todo!()
+pub fn s256_challenge_hex(verifier: &str) -> String {
+    sha256(verifier).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[allow(dead_code)]
+/// 32 random bytes, base64url: 43 unreserved characters (RFC 7636 section 4.1).
 fn new_verifier() -> String {
     b64url(&random_bytes::<32>())
 }
 
-#[allow(dead_code)]
 fn sha256(input: &str) -> Vec<u8> {
     Sha256::digest(input.as_bytes()).to_vec()
 }
@@ -95,7 +104,10 @@ mod tests {
 
     #[test]
     fn each_attempt_gets_a_fresh_verifier() {
-        assert_ne!(Pkce::generate().verifier().expose(), Pkce::generate().verifier().expose());
+        assert_ne!(
+            Pkce::generate().verifier().expose(),
+            Pkce::generate().verifier().expose()
+        );
     }
 
     #[test]

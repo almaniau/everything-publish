@@ -10,7 +10,7 @@ pub struct ExpectedState(SecretString);
 
 impl ExpectedState {
     pub fn generate() -> Self {
-        todo!()
+        Self(SecretString::new(b64url(&random_bytes::<32>())))
     }
 
     pub fn value(&self) -> &str {
@@ -18,19 +18,13 @@ impl ExpectedState {
     }
 
     /// Constant-time comparison (length is not secret).
-    pub fn matches(&self, _candidate: &str) -> bool {
-        todo!()
+    pub fn matches(&self, candidate: &str) -> bool {
+        ct_eq(self.0.expose(), candidate)
     }
 }
 
-#[allow(dead_code)]
 fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
-}
-
-#[allow(dead_code)]
-fn fresh() -> String {
-    b64url(&random_bytes::<32>())
 }
 
 #[cfg(test)]

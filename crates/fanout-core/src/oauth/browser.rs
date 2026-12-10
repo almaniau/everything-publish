@@ -11,9 +11,17 @@ pub trait Browser: Send + Sync {
 
 /// Only `https://` URLs without embedded credentials may be opened. `allow_insecure` permits
 /// `http://127.0.0.1` for tests against local mock servers and is never set in the app.
-pub fn check_authorization_url(_raw: &str, _allow_insecure: bool) -> CoreResult<Url> {
-    let _ = CoreError::Invalid(String::new());
-    todo!()
+pub fn check_authorization_url(raw: &str, allow_insecure: bool) -> CoreResult<Url> {
+    let invalid = || CoreError::Invalid("The sign-in address is not a secure https:// URL.".into());
+    let url = Url::parse(raw).map_err(|_| invalid())?;
+    if !url.username().is_empty() || url.password().is_some() || url.host_str().is_none() {
+        return Err(invalid());
+    }
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if allow_insecure && url.host_str() == Some("127.0.0.1") => Ok(url),
+        _ => Err(invalid()),
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -59,7 +67,10 @@ mod tests {
             "https://user:pass@bsky.social/x",
             "not a url",
         ] {
-            assert!(matches!(check_authorization_url(bad, false), Err(CoreError::Invalid(_))), "{bad}");
+            assert!(
+                matches!(check_authorization_url(bad, false), Err(CoreError::Invalid(_))),
+                "{bad}"
+            );
         }
     }
 
@@ -75,7 +86,10 @@ mod tests {
         let u = Url::parse("https://a.example/").unwrap();
         b.open(&u).unwrap();
         assert_eq!(b.opened.lock().unwrap().len(), 1);
-        let f = testing::RecordingBrowser { fail: true, ..Default::default() };
+        let f = testing::RecordingBrowser {
+            fail: true,
+            ..Default::default()
+        };
         assert!(f.open(&u).is_err());
     }
 }
