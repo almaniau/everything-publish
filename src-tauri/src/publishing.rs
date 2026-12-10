@@ -1,8 +1,6 @@
 //! Phase 2 command logic: accounts (Bluesky connect), videos, and publish jobs.
 //! Plain functions over [`AppState`]; `commands.rs` adds the window glue and task spawning.
 
-use std::path::Path;
-
 use fanout_core::accounts::{self, ConnectedAccount};
 use fanout_core::adapters::bluesky::{auth as bsky_auth, post};
 use fanout_core::jobs::{self, Job, JobStatus, ResolvedMetadata};
@@ -23,40 +21,107 @@ use crate::api::{db, secrets, ApiError, ApiResult, ErrorCode};
 use crate::state::AppState;
 
 impl From<AuthError> for ApiError {
-    fn from(_e: AuthError) -> Self {
-        let _ = (ErrorCode::Network, LoopbackError::Canceled);
-        todo!()
+    fn from(e: AuthError) -> Self {
+        match e {
+            AuthError::Invalid(m) => Self::new(ErrorCode::Invalid, m),
+            AuthError::Network(host) => Self::new(
+                ErrorCode::Network,
+                format!("Could not reach {host}. Check your internet connection and try again."),
+            ),
+            AuthError::Protocol(detail) => {
+                tracing::warn!(%detail, "sign-in server answered unexpectedly");
+                Self::new(
+                    ErrorCode::Remote,
+                    "The sign-in server answered unexpectedly. Try again later.",
+                )
+            }
+            e @ AuthError::InvalidGrant => Self::new(ErrorCode::Invalid, capitalize(&e.to_string())),
+            AuthError::Loopback(l) => {
+                let code = match l {
+                    LoopbackError::Canceled => ErrorCode::Canceled,
+                    LoopbackError::PortInUse(_) => ErrorCode::Conflict,
+                    _ => ErrorCode::Invalid,
+                };
+                Self::new(code, capitalize(&l.to_string()))
+            }
+        }
     }
 }
 
-pub fn list_accounts(_state: &AppState) -> ApiResult<Vec<ConnectedAccount>> {
-    todo!()
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+pub fn list_accounts(state: &AppState) -> ApiResult<Vec<ConnectedAccount>> {
+    Ok(accounts::list_active(&*db(state)?)?)
 }
 
 /// Interactive Bluesky sign-in. Refuses before any network traffic if the keychain is
 /// unavailable (fail closed). A newer attempt cancels an older one.
-pub async fn connect_bluesky(_state: &AppState, _browser: &dyn Browser, _handle: String) -> ApiResult<ConnectedAccount> {
-    let _ = (CancellationToken::new, bsky_auth::connect, secrets);
-    todo!()
+pub async fn connect_bluesky(state: &AppState, browser: &dyn Browser, handle: String) -> ApiResult<ConnectedAccount> {
+    let secrets = secrets(state)?.clone();
+    let cancel = CancellationToken::new();
+    {
+        let mut slot = state.connect_cancel.lock().map_err(|_| ApiError::internal())?;
+        if let Some(old) = slot.replace(cancel.clone()) {
+            old.cancel();
+        }
+    }
+    let result = bsky_auth::connect(
+        &state.http,
+        &state.atproto,
+        &state.nonces,
+        browser,
+        &state.loopback,
+        cancel.clone(),
+        &handle,
+    )
+    .await;
+    // Ours is finished; clear the slot unless a newer attempt replaced it.
+    cancel.cancel();
+    if let Ok(mut slot) = state.connect_cancel.lock() {
+        if slot.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            *slot = None;
+        }
+    }
+    let connected = result?;
+    let mut db = db(state)?;
+    Ok(bsky_auth::save(&mut db, secrets.as_ref(), &connected)?)
 }
 
-pub fn cancel_connect(_state: &AppState) {
-    todo!()
+pub fn cancel_connect(state: &AppState) {
+    if let Ok(mut slot) = state.connect_cancel.lock() {
+        if let Some(token) = slot.take() {
+            token.cancel();
+        }
+    }
 }
 
-pub async fn disconnect_account(_state: &AppState, _id: Uuid) -> ApiResult<()> {
-    let _ = (accounts::get, PlatformId::Bluesky);
-    todo!()
+pub async fn disconnect_account(state: &AppState, id: Uuid) -> ApiResult<()> {
+    let secrets = secrets(state)?.clone();
+    Ok(bsky_auth::disconnect(&state.http, &state.nonces, &state.db, secrets.as_ref(), id).await?)
 }
 
 /// Validate, probe with ffprobe (per Settings), and store a source video.
-pub async fn add_video(_state: &AppState, _path: String) -> ApiResult<Video> {
-    let _ = (locate, Search::clone, Tool::Ffprobe, probe::probe, settings::load, Path::new(""));
-    todo!()
+pub async fn add_video(state: &AppState, path: String) -> ApiResult<Video> {
+    let path = probe::validate_source_path(&path)?;
+    let settings = settings::load(&*db(state)?)?;
+    let search = Search {
+        source: settings.ffmpeg_source,
+        custom_ffmpeg: settings.ffmpeg_path.as_deref(),
+        path_env: state.path_env.as_deref(),
+        bundled_dir: state.bundled_dir.as_deref(),
+    };
+    let ffprobe = locate(Tool::Ffprobe, &search)?;
+    let media = probe::probe(&ffprobe, &path).await?;
+    Ok(videos::insert(&*db(state)?, &path, &media)?)
 }
 
-pub fn list_videos(_state: &AppState) -> ApiResult<Vec<Video>> {
-    todo!()
+pub fn list_videos(state: &AppState) -> ApiResult<Vec<Video>> {
+    Ok(videos::list(&*db(state)?)?)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,32 +134,72 @@ pub struct PublishInput {
 }
 
 /// Validate for every target, then create pending jobs. The caller spawns the runners.
-pub fn publish_now(_state: &AppState, _input: PublishInput) -> ApiResult<Vec<Job>> {
-    let _ = (post::validate, jobs::create_now, ResolvedMetadata::default, videos::get);
-    todo!()
+pub fn publish_now(state: &AppState, input: PublishInput) -> ApiResult<Vec<Job>> {
+    let mut db = db(state)?;
+    let video = videos::get(&db, input.video_id)?;
+    let alt = input.alt.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    for id in &input.account_ids {
+        let account = accounts::get(&db, *id)?;
+        if account.platform != PlatformId::Bluesky {
+            return Err(ApiError::new(
+                ErrorCode::Invalid,
+                format!("Publishing to {} is not available yet.", account.handle),
+            ));
+        }
+    }
+    let issues = post::validate(&input.text, alt.as_deref(), &video.media_info());
+    if !issues.is_empty() {
+        return Err(ApiError::new(ErrorCode::Invalid, issues.join(" ")));
+    }
+    let meta = ResolvedMetadata { text: input.text, alt };
+    let targets: Vec<_> = input.account_ids.iter().map(|id| (*id, meta.clone())).collect();
+    Ok(jobs::create_now(&mut db, input.video_id, &targets)?)
 }
 
-pub fn list_jobs(_state: &AppState) -> ApiResult<Vec<Job>> {
-    todo!()
+pub fn list_jobs(state: &AppState) -> ApiResult<Vec<Job>> {
+    Ok(jobs::list(&*db(state)?)?)
 }
 
-pub fn retry_job(_state: &AppState, _id: Uuid) -> ApiResult<Job> {
-    todo!()
+pub fn retry_job(state: &AppState, id: Uuid) -> ApiResult<Job> {
+    let db = db(state)?;
+    jobs::retry(&db, id)?;
+    Ok(jobs::get(&db, id)?)
 }
 
 /// The published post's web address. Only `https://bsky.app/` links are ever opened.
-pub fn post_url(_state: &AppState, _id: Uuid) -> ApiResult<Url> {
-    todo!()
+pub fn post_url(state: &AppState, id: Uuid) -> ApiResult<Url> {
+    let job = jobs::get(&*db(state)?, id)?;
+    let raw = job
+        .remote_url
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "This job has not been published yet."))?;
+    Url::parse(&raw)
+        .ok()
+        .filter(|u| u.scheme() == "https" && u.host_str() == Some("bsky.app") && u.port().is_none())
+        .ok_or_else(|| ApiError::new(ErrorCode::Invalid, "The post link is not a Bluesky address."))
 }
 
-pub fn runner_ctx(_state: &AppState) -> ApiResult<RunnerCtx> {
-    todo!()
+pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {
+    Ok(RunnerCtx {
+        db: state.db.clone(),
+        secrets: secrets(state)?.clone(),
+        http: state.http.clone(),
+        nonces: state.nonces.clone(),
+        endpoints: state.bluesky.clone(),
+        poll: state.poll,
+    })
 }
 
-/// On launch: requeue interrupted jobs and return every pending job id to run.
-pub fn resume_jobs(_state: &AppState) -> ApiResult<Vec<Uuid>> {
-    let _ = JobStatus::Pending;
-    todo!()
+/// On launch: requeue interrupted jobs and return every pending job id to run, oldest first.
+pub fn resume_jobs(state: &AppState) -> ApiResult<Vec<Uuid>> {
+    let db = db(state)?;
+    jobs::recover_interrupted(&db)?;
+    let mut ids: Vec<Uuid> = jobs::list(&db)?
+        .into_iter()
+        .filter(|j| j.status == JobStatus::Pending)
+        .map(|j| j.id)
+        .collect();
+    ids.reverse();
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -104,8 +209,9 @@ mod tests {
     use fanout_core::db::Db;
     use fanout_core::media::probe::{MediaInfo, VideoStream};
     use fanout_core::oauth::browser::testing::RecordingBrowser;
-    use fanout_core::secrets::{MemorySecretStore, SecretString, SecretStore};
+    use fanout_core::secrets::{MemorySecretStore, SecretStore, SecretString};
     use fanout_core::settings::{AppSettings, FfmpegSource};
+    use std::path::Path;
     use std::sync::Arc;
 
     fn state() -> AppState {
@@ -127,8 +233,15 @@ mod tests {
             access_expires_at: None,
             refresh_expires_at: None,
         };
-        let tokens = AccountTokens { access: SecretString::new("t"), refresh: None, dpop_key: None, app_password: None };
-        accounts::upsert_connected(&mut guard, secrets.as_ref(), new, &tokens).unwrap().id
+        let tokens = AccountTokens {
+            access: SecretString::new("t"),
+            refresh: None,
+            dpop_key: None,
+            app_password: None,
+        };
+        accounts::upsert_connected(&mut guard, secrets.as_ref(), new, &tokens)
+            .unwrap()
+            .id
     }
 
     fn video(st: &AppState, duration_ms: u64) -> Uuid {
@@ -136,14 +249,27 @@ mod tests {
             size_bytes: 100,
             duration_ms: Some(duration_ms),
             container: "mp4".into(),
-            video: Some(VideoStream { codec: "h264".into(), width: 1080, height: 1920, rotation: 0, fps: Some(30.0) }),
+            video: Some(VideoStream {
+                codec: "h264".into(),
+                width: 1080,
+                height: 1920,
+                rotation: 0,
+                fps: Some(30.0),
+            }),
             audio: None,
         };
-        videos::insert(&st.db.lock().unwrap(), Path::new("/v/clip.mp4"), &media).unwrap().id
+        videos::insert(&st.db.lock().unwrap(), Path::new("/v/clip.mp4"), &media)
+            .unwrap()
+            .id
     }
 
     fn input(video_id: Uuid, account_ids: Vec<Uuid>, text: &str) -> PublishInput {
-        PublishInput { video_id, account_ids, text: text.into(), alt: None }
+        PublishInput {
+            video_id,
+            account_ids,
+            text: text.into(),
+            alt: None,
+        }
     }
 
     #[test]
@@ -154,7 +280,10 @@ mod tests {
         assert_eq!(code(AuthError::Protocol("x".into())), ErrorCode::Remote);
         assert_eq!(code(AuthError::InvalidGrant), ErrorCode::Invalid);
         assert_eq!(code(AuthError::Loopback(LoopbackError::Canceled)), ErrorCode::Canceled);
-        assert_eq!(code(AuthError::Loopback(LoopbackError::PortInUse(53682))), ErrorCode::Conflict);
+        assert_eq!(
+            code(AuthError::Loopback(LoopbackError::PortInUse(53682))),
+            ErrorCode::Conflict
+        );
         assert_eq!(code(AuthError::Loopback(LoopbackError::Timeout)), ErrorCode::Invalid);
         let msg = ApiError::from(AuthError::Network("bsky.social".into())).message;
         assert!(msg.contains("bsky.social") && msg.contains("internet"), "{msg}");
@@ -164,7 +293,9 @@ mod tests {
     async fn connect_fails_closed_without_keychain_and_before_any_browser() {
         let st = AppState::with_parts(Db::open_in_memory().unwrap(), Err("no secret service".into()));
         let browser = RecordingBrowser::default();
-        let e = connect_bluesky(&st, &browser, "alice.bsky.social".into()).await.unwrap_err();
+        let e = connect_bluesky(&st, &browser, "alice.bsky.social".into())
+            .await
+            .unwrap_err();
         assert_eq!(e.code, ErrorCode::KeychainUnavailable);
         assert!(browser.opened.lock().unwrap().is_empty());
     }
@@ -173,11 +304,26 @@ mod tests {
     async fn connect_rejects_bad_handles_and_reports_unreachable_servers() {
         let mut st = state();
         let browser = RecordingBrowser::default();
-        assert_eq!(connect_bluesky(&st, &browser, "not a handle".into()).await.unwrap_err().code, ErrorCode::Invalid);
+        assert_eq!(
+            connect_bluesky(&st, &browser, "not a handle".into())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
         st.atproto.handle_resolver = Url::parse("http://127.0.0.1:9").unwrap();
         st.atproto.allow_insecure = true;
-        assert_eq!(connect_bluesky(&st, &browser, "alice.test".into()).await.unwrap_err().code, ErrorCode::Network);
-        assert!(st.connect_cancel.lock().unwrap().is_none(), "finished attempts clear their cancel token");
+        assert_eq!(
+            connect_bluesky(&st, &browser, "alice.test".into())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Network
+        );
+        assert!(
+            st.connect_cancel.lock().unwrap().is_none(),
+            "finished attempts clear their cancel token"
+        );
         cancel_connect(&st);
     }
 
@@ -197,19 +343,29 @@ mod tests {
         assert_eq!(list_accounts(&st).unwrap().len(), 1);
         disconnect_account(&st, id).await.unwrap();
         assert!(list_accounts(&st).unwrap().is_empty());
-        assert_eq!(disconnect_account(&st, Uuid::nil()).await.unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(
+            disconnect_account(&st, Uuid::nil()).await.unwrap_err().code,
+            ErrorCode::NotFound
+        );
     }
 
     #[tokio::test]
     async fn add_video_validates_path_and_reports_missing_ffprobe() {
         let st = state();
-        assert_eq!(add_video(&st, "relative.mp4".into()).await.unwrap_err().code, ErrorCode::Invalid);
+        assert_eq!(
+            add_video(&st, "relative.mp4".into()).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("clip.mp4");
         std::fs::write(&file, b"x").unwrap();
         {
             let mut guard = st.db.lock().unwrap();
-            let s = AppSettings { ffmpeg_source: FfmpegSource::Custom, ffmpeg_path: Some("/nope/ffmpeg".into()), ..Default::default() };
+            let s = AppSettings {
+                ffmpeg_source: FfmpegSource::Custom,
+                ffmpeg_path: Some("/nope/ffmpeg".into()),
+                ..Default::default()
+            };
             settings::save(&mut guard, &s).unwrap();
         }
         let e = add_video(&st, file.to_string_lossy().into_owned()).await.unwrap_err();
@@ -226,7 +382,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("clip.mp4");
         let ok = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=160x120:rate=10:duration=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
             .arg(&out)
             .status()
             .unwrap();
@@ -244,8 +411,14 @@ mod tests {
         assert_eq!(e.code, ErrorCode::Invalid);
         assert!(e.message.contains("300"));
         let too_long = video(&st, 11 * 60 * 1000);
-        assert_eq!(publish_now(&st, input(too_long, vec![a], "ok")).unwrap_err().code, ErrorCode::Invalid);
-        assert_eq!(publish_now(&st, input(v, vec![], "ok")).unwrap_err().code, ErrorCode::Invalid);
+        assert_eq!(
+            publish_now(&st, input(too_long, vec![a], "ok")).unwrap_err().code,
+            ErrorCode::Invalid
+        );
+        assert_eq!(
+            publish_now(&st, input(v, vec![], "ok")).unwrap_err().code,
+            ErrorCode::Invalid
+        );
         assert!(list_jobs(&st).unwrap().is_empty());
     }
 
@@ -270,7 +443,12 @@ mod tests {
         {
             let guard = st.db.lock().unwrap();
             jobs::claim(&guard, job.id).unwrap();
-            jobs::mark_error(&guard, job.id, &fanout_core::adapters::PublishError::Transient("x".into())).unwrap();
+            jobs::mark_error(
+                &guard,
+                job.id,
+                &fanout_core::adapters::PublishError::Transient("x".into()),
+            )
+            .unwrap();
         }
         assert_eq!(retry_job(&st, job.id).unwrap().status, JobStatus::Pending);
         {
@@ -278,7 +456,10 @@ mod tests {
             jobs::claim(&guard, job.id).unwrap();
             jobs::mark_published(&guard, job.id, "at://x", "https://bsky.app/profile/did:plc:a/post/k").unwrap();
         }
-        assert_eq!(post_url(&st, job.id).unwrap().as_str(), "https://bsky.app/profile/did:plc:a/post/k");
+        assert_eq!(
+            post_url(&st, job.id).unwrap().as_str(),
+            "https://bsky.app/profile/did:plc:a/post/k"
+        );
     }
 
     #[test]
@@ -304,6 +485,9 @@ mod tests {
         let job = publish_now(&st, input(v, vec![a], "hi")).unwrap().remove(0);
         jobs::claim(&st.db.lock().unwrap(), job.id).unwrap();
         assert_eq!(resume_jobs(&st).unwrap(), vec![job.id]);
-        assert_eq!(jobs::get(&st.db.lock().unwrap(), job.id).unwrap().status, JobStatus::Pending);
+        assert_eq!(
+            jobs::get(&st.db.lock().unwrap(), job.id).unwrap().status,
+            JobStatus::Pending
+        );
     }
 }

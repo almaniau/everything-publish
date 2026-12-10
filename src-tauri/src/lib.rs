@@ -1,8 +1,8 @@
 //! Fanout desktop shell: window, IPC commands, and app lifecycle.
 
 pub mod api;
-pub mod publishing;
 mod commands;
+pub mod publishing;
 pub mod state;
 
 use fanout_core::logging::subscriber;
