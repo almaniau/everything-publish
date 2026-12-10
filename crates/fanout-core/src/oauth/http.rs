@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::Value;
 use url::Url;
@@ -108,6 +109,20 @@ pub async fn dpop_send(
     access_token: Option<&SecretString>,
     body: &Body,
 ) -> Result<(StatusCode, Value), HttpError> {
+    let (status, _, json) = dpop_send_full(http, key, nonces, method, url, access_token, body).await?;
+    Ok((status, json))
+}
+
+/// [`dpop_send`] that also returns the response headers (rate-limit hints).
+pub async fn dpop_send_full(
+    http: &Client,
+    key: &DpopKey,
+    nonces: &NonceStore,
+    method: Method,
+    url: &Url,
+    access_token: Option<&SecretString>,
+    body: &Body,
+) -> Result<(StatusCode, HeaderMap, Value), HttpError> {
     let mut retried = false;
     loop {
         let nonce = nonces.get(url);
@@ -135,7 +150,7 @@ pub async fn dpop_send(
             retried = true;
             continue;
         }
-        return Ok((status, json));
+        return Ok((status, headers, json));
     }
 }
 

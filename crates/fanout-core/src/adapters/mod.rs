@@ -58,10 +58,16 @@ mod tests {
     #[test]
     fn codes_and_phases_are_stable() {
         assert_eq!(PublishError::NeedsReauth.code(), "needs_reauth");
-        assert_eq!(PublishError::RateLimited { retry_after_secs: None }.code(), "rate_limited");
+        assert_eq!(
+            PublishError::RateLimited { retry_after_secs: None }.code(),
+            "rate_limited"
+        );
         assert_eq!(PublishError::Transient("x".into()).code(), "transient");
         assert_eq!(PublishError::Validation("x".into()).code(), "validation");
-        assert_eq!(PublishError::RemoteProcessingFailed("x".into()).code(), "remote_processing_failed");
+        assert_eq!(
+            PublishError::RemoteProcessingFailed("x".into()).code(),
+            "remote_processing_failed"
+        );
         assert_eq!(Phase::RemoteProcessing.as_str(), "remote_processing");
         assert_eq!(Phase::Transcoding.as_str(), "transcoding");
         assert_eq!(serde_json::to_string(&Phase::Uploading).unwrap(), "\"uploading\"");
