@@ -3,6 +3,7 @@
 //! This crate has no Tauri dependency so it can be tested headless on every OS.
 
 pub mod accounts;
+pub mod adapters;
 pub mod catalog;
 pub mod credentials;
 pub mod db;
