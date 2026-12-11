@@ -15,26 +15,83 @@ pub const SHORTS_MAX_MS: u64 = 180_000;
 
 /// Problems that would make YouTube reject the upload, as user-facing sentences.
 pub fn validate(meta: &ResolvedMetadata, media: &MediaInfo) -> Vec<String> {
-    let _ = (meta, media, MAX_TITLE_CHARS, MAX_DESCRIPTION_BYTES);
-    todo!("validate")
+    let mut issues = Vec::new();
+    let title = meta.title.as_deref().map(str::trim).unwrap_or_default();
+    if title.is_empty() {
+        issues.push("YouTube needs a title.".to_owned());
+    } else if title.chars().count() > MAX_TITLE_CHARS {
+        issues.push(format!(
+            "The YouTube title is longer than {MAX_TITLE_CHARS} characters."
+        ));
+    }
+    if title.contains(['<', '>']) {
+        issues.push("The YouTube title cannot contain < or >.".to_owned());
+    }
+    if meta.text.len() > MAX_DESCRIPTION_BYTES {
+        issues.push(format!(
+            "The YouTube description is longer than {MAX_DESCRIPTION_BYTES} bytes (accented letters and emoji count as more than one)."
+        ));
+    }
+    if meta.text.contains(['<', '>']) {
+        issues.push("The YouTube description cannot contain < or >.".to_owned());
+    }
+    if meta.privacy.is_none() {
+        issues.push("Choose who can see the YouTube video: public, unlisted, or private.".to_owned());
+    }
+    if meta.made_for_kids.is_none() {
+        issues.push("Say whether the YouTube video is made for kids (YouTube requires this).".to_owned());
+    }
+    if media.video.is_none() {
+        issues.push("This file has no video track.".to_owned());
+    }
+    issues
+}
+
+/// Displayed width and height: a 90 or 270 degree rotation swaps the stored frame.
+fn displayed(media: &MediaInfo) -> Option<(u32, u32)> {
+    let v = media.video.as_ref()?;
+    Some(if v.rotation % 180 == 90 {
+        (v.height, v.width)
+    } else {
+        (v.width, v.height)
+    })
+}
+
+fn too_long(media: &MediaInfo) -> bool {
+    media.duration_ms.is_none_or(|ms| ms > SHORTS_MAX_MS)
 }
 
 /// Whether YouTube will treat the upload as a Short.
 pub fn is_short(media: &MediaInfo) -> bool {
-    let _ = (media, SHORTS_MAX_MS);
-    todo!("is_short")
+    displayed(media).is_some_and(|(w, h)| w <= h) && !too_long(media)
 }
 
 /// One sentence for the compose screen.
 pub fn shorts_note(media: &MediaInfo) -> String {
-    let _ = media;
-    todo!("shorts_note")
+    if is_short(media) {
+        return "This will be a YouTube Short.".to_owned();
+    }
+    if displayed(media).is_some_and(|(w, h)| w > h) {
+        "This will be a regular YouTube video because it is landscape. Shorts must be vertical or square.".to_owned()
+    } else {
+        "This will be a regular YouTube video because it is longer than 3 minutes.".to_owned()
+    }
 }
 
 /// The `videos.insert` resource (snippet and status) for the upload session.
 pub fn upload_body(meta: &ResolvedMetadata) -> Value {
-    let _ = (meta, json!(null));
-    todo!("upload_body")
+    json!({
+        "snippet": {
+            "title": meta.title.as_deref().map(str::trim).unwrap_or_default(),
+            "description": meta.text,
+            // 22 = People & Blogs, YouTube's default for uploads.
+            "categoryId": "22",
+        },
+        "status": {
+            "privacyStatus": meta.privacy.map_or("private", |p| p.as_str()),
+            "selfDeclaredMadeForKids": meta.made_for_kids.unwrap_or(false),
+        },
+    })
 }
 
 #[cfg(test)]

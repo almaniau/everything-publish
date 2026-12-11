@@ -4,14 +4,18 @@
 //! a `PUT` with `Content-Range: bytes */N` asks YouTube how much it has, or returns the
 //! finished video, so a job never uploads (or publishes) the same video twice.
 
+use std::io::SeekFrom;
 use std::path::Path;
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use url::Url;
 
 use super::Endpoints;
 use crate::adapters::{Phase, PublishError};
+use crate::oauth::http::{check_endpoint, read_json};
 use crate::secrets::SecretString;
 
 /// 8 MiB. Every chunk except the last must be a multiple of 256 KiB.
@@ -43,23 +47,250 @@ pub struct UploadInput<'a> {
     pub chunk_bytes: usize,
 }
 
+fn net(e: &reqwest::Error) -> PublishError {
+    let _ = e;
+    PublishError::Transient("could not reach YouTube".into())
+}
+
+/// The session URI must be https (or the local test server) on the upload endpoint's host,
+/// so a tampered checkpoint or response cannot redirect the file elsewhere.
+fn check_session(endpoints: &Endpoints, raw: &str) -> Result<Url, PublishError> {
+    let bad = || PublishError::Transient("YouTube returned an unexpected upload address".into());
+    let url = check_endpoint(raw, endpoints.allow_insecure).map_err(|_| bad())?;
+    if url.host_str() != endpoints.upload.host_str()
+        || url.port_or_known_default() != endpoints.upload.port_or_known_default()
+    {
+        return Err(bad());
+    }
+    Ok(url)
+}
+
+/// `Range: bytes=0-K` from a 308 means K+1 bytes are stored; no header means none.
+fn confirmed_offset(resp: &reqwest::Response) -> u64 {
+    resp.headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes=0-"))
+        .and_then(|end| end.parse::<u64>().ok())
+        .map_or(0, |end| end + 1)
+}
+
+fn uploaded(body: &Value) -> Result<Uploaded, PublishError> {
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| PublishError::Transient("YouTube did not return the video id".into()))?;
+    let privacy = body
+        .pointer("/status/privacyStatus")
+        .and_then(Value::as_str)
+        .unwrap_or("private");
+    Ok(Uploaded {
+        video_id: id.to_owned(),
+        privacy: privacy.to_owned(),
+    })
+}
+
+async fn json_of(resp: reqwest::Response) -> Value {
+    read_json(resp).await.unwrap_or(Value::Null)
+}
+
+async fn start_session(
+    http: &Client,
+    endpoints: &Endpoints,
+    access: &SecretString,
+    input: &UploadInput<'_>,
+    total: u64,
+) -> Result<Url, PublishError> {
+    let mut url = endpoints.upload.clone();
+    url.query_pairs_mut()
+        .append_pair("uploadType", "resumable")
+        .append_pair("part", "snippet,status");
+    let resp = http
+        .post(url)
+        .bearer_auth(access.expose())
+        .header("x-upload-content-length", total.to_string())
+        .header("x-upload-content-type", "video/*")
+        .json(input.body)
+        .send()
+        .await
+        .map_err(|e| net(&e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(map_error(status, &json_of(resp).await));
+    }
+    let location = resp
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| PublishError::Transient("YouTube did not return an upload address".into()))?
+        .to_owned();
+    check_session(endpoints, &location)
+}
+
+enum SessionState {
+    Offset(u64),
+    Done(Uploaded),
+    Gone,
+}
+
+async fn query_session(
+    http: &Client,
+    access: &SecretString,
+    session: &Url,
+    total: u64,
+) -> Result<SessionState, PublishError> {
+    let resp = http
+        .put(session.clone())
+        .bearer_auth(access.expose())
+        .header("content-range", format!("bytes */{total}"))
+        .header("content-length", "0")
+        .send()
+        .await
+        .map_err(|e| net(&e))?;
+    match resp.status().as_u16() {
+        308 => Ok(SessionState::Offset(confirmed_offset(&resp))),
+        200 | 201 => Ok(SessionState::Done(uploaded(&json_of(resp).await)?)),
+        404 | 410 => Ok(SessionState::Gone),
+        _ => {
+            let status = resp.status();
+            Err(map_error(status, &json_of(resp).await))
+        }
+    }
+}
+
+fn pct(done: u64, total: u64) -> u8 {
+    if total == 0 {
+        return 100;
+    }
+    u8::try_from(done.saturating_mul(100) / total).unwrap_or(100)
+}
+
 /// Upload (or resume uploading) the file and return the created video.
 pub async fn publish(
     http: &Client,
     endpoints: &Endpoints,
     access: &SecretString,
     input: &UploadInput<'_>,
-    checkpoint: Checkpoint,
+    mut checkpoint: Checkpoint,
     sink: &mut dyn Progress,
 ) -> Result<Uploaded, PublishError> {
-    let _ = (http, endpoints, access, input, checkpoint, sink);
-    todo!("publish")
+    if let Some(video_id) = &checkpoint.video_id {
+        return Ok(Uploaded {
+            video_id: video_id.clone(),
+            privacy: checkpoint.privacy.clone().unwrap_or_else(|| "private".into()),
+        });
+    }
+    let total = tokio::fs::metadata(input.path)
+        .await
+        .map_err(|e| PublishError::Validation(format!("Could not read the video file ({e}).")))?
+        .len();
+
+    let mut resumed = None;
+    if let Some(raw) = checkpoint.session_uri.clone() {
+        let session = check_session(endpoints, &raw)?;
+        match query_session(http, access, &session, total).await? {
+            SessionState::Offset(offset) => resumed = Some((session, offset)),
+            SessionState::Done(up) => return finish(checkpoint, up, sink),
+            SessionState::Gone => checkpoint.session_uri = None,
+        }
+    }
+    let (session, mut offset) = match resumed {
+        Some(r) => r,
+        None => {
+            let session = start_session(http, endpoints, access, input, total).await?;
+            checkpoint.session_uri = Some(session.to_string());
+            sink.checkpoint(Phase::Uploading, &checkpoint)?;
+            (session, 0)
+        }
+    };
+
+    let mut file = tokio::fs::File::open(input.path)
+        .await
+        .map_err(|e| PublishError::Validation(format!("Could not read the video file ({e}).")))?;
+    let chunk = input.chunk_bytes.max(1);
+    sink.progress(pct(offset, total));
+    loop {
+        file.seek(SeekFrom::Start(offset))
+            .await
+            .map_err(|e| PublishError::Transient(format!("could not read the video file: {e}")))?;
+        let want = usize::try_from(total - offset).unwrap_or(chunk).min(chunk);
+        let mut buf = vec![0u8; want];
+        file.read_exact(&mut buf)
+            .await
+            .map_err(|e| PublishError::Transient(format!("could not read the video file: {e}")))?;
+        let end = offset + want as u64;
+        let resp = http
+            .put(session.clone())
+            .bearer_auth(access.expose())
+            .header(
+                "content-range",
+                format!("bytes {offset}-{}/{total}", end.saturating_sub(1)),
+            )
+            .body(buf)
+            .send()
+            .await
+            .map_err(|e| net(&e))?;
+        match resp.status().as_u16() {
+            308 => {
+                offset = confirmed_offset(&resp);
+                sink.progress(pct(offset, total));
+            }
+            200 | 201 => {
+                let up = uploaded(&json_of(resp).await)?;
+                sink.progress(100);
+                return finish(checkpoint, up, sink);
+            }
+            _ => {
+                let status = resp.status();
+                return Err(map_error(status, &json_of(resp).await));
+            }
+        }
+    }
 }
+
+fn finish(mut checkpoint: Checkpoint, up: Uploaded, sink: &mut dyn Progress) -> Result<Uploaded, PublishError> {
+    checkpoint.video_id = Some(up.video_id.clone());
+    checkpoint.privacy = Some(up.privacy.clone());
+    sink.checkpoint(Phase::Publishing, &checkpoint)?;
+    Ok(up)
+}
+
+const MAX_MESSAGE_CHARS: usize = 200;
 
 /// Map a YouTube error response to a retry decision.
 pub fn map_error(status: StatusCode, body: &Value) -> PublishError {
-    let _ = (status, body);
-    todo!("map_error")
+    let reason = body
+        .pointer("/error/errors/0/reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let message: String = body
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap_or("no details")
+        .chars()
+        .take(MAX_MESSAGE_CHARS)
+        .collect();
+    match reason {
+        "quotaExceeded" | "uploadLimitExceeded" | "dailyLimitExceeded" => {
+            return PublishError::QuotaExhausted(
+                "YouTube's daily upload limit for your Google Cloud project is used up. It resets at midnight Pacific time; retry after that."
+                    .into(),
+            )
+        }
+        "youtubeSignupRequired" => {
+            return PublishError::Validation(
+                "This Google account has no YouTube channel. Create one on youtube.com, then try again.".into(),
+            )
+        }
+        "insufficientPermissions" | "authError" => return PublishError::NeedsReauth,
+        _ => {}
+    }
+    match status.as_u16() {
+        401 => PublishError::NeedsReauth,
+        429 => PublishError::RateLimited { retry_after_secs: None },
+        400 | 403 | 404 | 413 => PublishError::Validation(format!("YouTube rejected the upload: {message}")),
+        _ => PublishError::Transient(format!("YouTube returned {status}")),
+    }
 }
 
 #[cfg(test)]

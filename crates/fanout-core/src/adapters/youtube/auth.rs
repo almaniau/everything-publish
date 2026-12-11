@@ -8,15 +8,19 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::Endpoints;
-use crate::accounts::{self, AccountTokens, ConnectedAccount};
+use crate::accounts::{self, AccountStatus, AccountTokens, ConnectedAccount, NewAccount};
 use crate::adapters::PublishError;
+use crate::credentials;
 use crate::db::Db;
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use crate::oauth::atproto::AuthError;
 use crate::oauth::browser::Browser;
+use crate::oauth::http::read_json;
 use crate::oauth::loopback::{CancellationToken, LoopbackConfig};
-use crate::oauth::oauth2::{OAuthClient, TokenSet};
-use crate::secrets::{SecretStore, SecretString};
+use crate::oauth::oauth2::{self, OAuthClient, TokenSet};
+use crate::platform::PlatformId;
+use crate::secrets::{SecretKey, SecretStore, SecretString};
+use time::format_description::well_known::Rfc3339;
 
 /// Refresh when the access token has less than this left.
 pub const REFRESH_MARGIN: time::Duration = time::Duration::minutes(5);
@@ -38,8 +42,52 @@ pub struct Connected {
 
 /// The user's Google client for `credential_id`: must be a YouTube credential with a secret.
 pub fn load_client(db: &Db, secrets: &dyn SecretStore, credential_id: Uuid) -> CoreResult<OAuthClient> {
-    let _ = (db, secrets, credential_id);
-    todo!("load_client")
+    let cred = credentials::get(db, credential_id)?;
+    if cred.platform != PlatformId::Youtube {
+        return Err(CoreError::Invalid(
+            "That client is not a YouTube (Google) client.".into(),
+        ));
+    }
+    let secret = credentials::read_secret(db, secrets, credential_id)?
+        .ok_or_else(|| CoreError::Invalid("The Google client secret is missing. Add it in Settings.".into()))?;
+    Ok(OAuthClient {
+        id: cred.client_id,
+        secret: Some(secret),
+    })
+}
+
+async fn fetch_channel(http: &Client, endpoints: &Endpoints, access: &SecretString) -> Result<Channel, AuthError> {
+    let mut url = endpoints.api.clone();
+    url.path_segments_mut()
+        .map_err(|()| AuthError::Invalid("bad YouTube API address".into()))?
+        .push("channels");
+    url.query_pairs_mut()
+        .append_pair("part", "snippet")
+        .append_pair("mine", "true");
+    let resp = http
+        .get(url)
+        .bearer_auth(access.expose())
+        .header("accept", "application/json")
+        .send()
+        .await
+        .map_err(|_| AuthError::Network("www.googleapis.com".into()))?;
+    let status = resp.status();
+    let body = read_json(resp).await?;
+    if !status.is_success() {
+        return Err(AuthError::Protocol(format!("channel lookup returned {status}")));
+    }
+    let item = body.pointer("/items/0").ok_or_else(|| {
+        AuthError::Invalid(
+            "This Google account has no YouTube channel. Create one on youtube.com, then connect again.".into(),
+        )
+    })?;
+    let text = |p: &str| item.pointer(p).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let id = text("/id").ok_or_else(|| AuthError::Protocol("channel without an id".into()))?;
+    Ok(Channel {
+        id: id.to_owned(),
+        title: text("/snippet/title").unwrap_or(id).to_owned(),
+        handle: text("/snippet/customUrl").map(str::to_owned),
+    })
 }
 
 /// Interactive sign-in, then read the signed-in user's channel.
@@ -53,13 +101,76 @@ pub async fn connect(
     loopback: &LoopbackConfig,
     cancel: CancellationToken,
 ) -> Result<Connected, AuthError> {
-    let _ = (http, endpoints, client, credential_id, browser, loopback, cancel);
-    todo!("connect")
+    let tokens = oauth2::authorize(http, &endpoints.provider(), client, browser, loopback, cancel).await?;
+    let channel = fetch_channel(http, endpoints, &tokens.access).await?;
+    Ok(Connected {
+        credential_id,
+        channel,
+        tokens,
+    })
+}
+
+fn rfc3339(t: Option<OffsetDateTime>) -> Option<String> {
+    t.and_then(|t| t.format(&Rfc3339).ok())
 }
 
 pub fn save(db: &mut Db, secrets: &dyn SecretStore, c: &Connected) -> CoreResult<ConnectedAccount> {
-    let _ = (db, secrets, c, AccountTokens::clone);
-    todo!("save")
+    let new = NewAccount {
+        platform: PlatformId::Youtube,
+        credential_id: Some(c.credential_id),
+        remote_account_id: c.channel.id.clone(),
+        handle: c.channel.handle.clone().unwrap_or_else(|| c.channel.title.clone()),
+        display_name: Some(c.channel.title.clone()),
+        server_url: None,
+        scopes_granted: c.tokens.scope.split_whitespace().map(str::to_owned).collect(),
+        access_expires_at: rfc3339(c.tokens.expires_at),
+        refresh_expires_at: None,
+    };
+    let tokens = AccountTokens {
+        access: c.tokens.access.clone(),
+        refresh: c.tokens.refresh.clone(),
+        dpop_key: None,
+        app_password: None,
+    };
+    accounts::upsert_connected(db, secrets, new, &tokens)
+}
+
+fn lock(db: &Mutex<Db>) -> Result<std::sync::MutexGuard<'_, Db>, PublishError> {
+    db.lock()
+        .map_err(|_| PublishError::Transient("the local database is unavailable".into()))
+}
+
+fn park(db: &Mutex<Db>, id: Uuid) {
+    if let Ok(db) = db.lock() {
+        if let Err(e) = accounts::set_status(&db, id, AccountStatus::NeedsReauth) {
+            tracing::warn!(error = %e, "could not mark account for reconnect");
+        }
+    }
+}
+
+struct Stored {
+    client: OAuthClient,
+    access: SecretString,
+    refresh: Option<SecretString>,
+    expires_at: Option<OffsetDateTime>,
+}
+
+fn load(db: &Db, secrets: &dyn SecretStore, id: Uuid) -> CoreResult<Stored> {
+    let account = accounts::get(db, id)?;
+    let reconnect = || CoreError::NotFound("The YouTube sign-in is missing. Reconnect the account.".into());
+    if account.status == AccountStatus::Disconnected || account.platform != PlatformId::Youtube {
+        return Err(reconnect());
+    }
+    let client = load_client(db, secrets, account.credential_id.ok_or_else(reconnect)?)?;
+    Ok(Stored {
+        client,
+        access: secrets.get(&SecretKey::AccessToken(id))?.ok_or_else(reconnect)?,
+        refresh: secrets.get(&SecretKey::RefreshToken(id))?,
+        expires_at: account
+            .access_expires_at
+            .as_deref()
+            .and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok()),
+    })
 }
 
 /// An access token valid for at least [`REFRESH_MARGIN`], refreshing (and storing) when
@@ -72,8 +183,44 @@ pub async fn fresh_access(
     id: Uuid,
     force: bool,
 ) -> Result<SecretString, PublishError> {
-    let _ = (http, endpoints, db, secrets, id, force, OffsetDateTime::now_utc);
-    todo!("fresh_access")
+    let stored = {
+        let guard = lock(db)?;
+        load(&guard, secrets, id).map_err(|e| match e {
+            CoreError::NotFound(_) | CoreError::Invalid(_) => PublishError::NeedsReauth,
+            other => PublishError::Transient(other.to_string()),
+        })?
+    };
+    let fresh = stored
+        .expires_at
+        .is_some_and(|e| e - REFRESH_MARGIN > OffsetDateTime::now_utc());
+    if fresh && !force {
+        return Ok(stored.access);
+    }
+    let Some(refresh_token) = stored.refresh else {
+        park(db, id);
+        return Err(PublishError::NeedsReauth);
+    };
+    match oauth2::refresh(http, &endpoints.provider(), &stored.client, &refresh_token).await {
+        Ok(t) => {
+            let tokens = AccountTokens {
+                access: t.access.clone(),
+                // Google usually omits a new refresh token; keep the one we have.
+                refresh: t.refresh.or(Some(refresh_token)),
+                dpop_key: None,
+                app_password: None,
+            };
+            let guard = lock(db)?;
+            accounts::store_tokens(&guard, secrets, id, &tokens, rfc3339(t.expires_at))
+                .map_err(|e| PublishError::Transient(e.to_string()))?;
+            Ok(t.access)
+        }
+        Err(AuthError::Network(m)) => Err(PublishError::Transient(format!("could not reach {m}"))),
+        Err(e) => {
+            tracing::info!(error = %e, "Google refresh rejected; account needs reconnect");
+            park(db, id);
+            Err(PublishError::NeedsReauth)
+        }
+    }
 }
 
 /// Best-effort revocation at Google, then local removal of every secret.
@@ -84,19 +231,31 @@ pub async fn disconnect(
     secrets: &dyn SecretStore,
     id: Uuid,
 ) -> CoreResult<()> {
-    let _ = (http, endpoints, db, secrets, id);
-    todo!("disconnect")
+    let poisoned = || CoreError::Invalid("the local database is unavailable".into());
+    let token = {
+        let guard = db.lock().map_err(|_| poisoned())?;
+        accounts::get(&guard, id)?;
+        match secrets.get(&SecretKey::RefreshToken(id))? {
+            Some(t) => Some(t),
+            None => secrets.get(&SecretKey::AccessToken(id))?,
+        }
+    };
+    if let Some(token) = token {
+        if let Err(e) = oauth2::revoke(http, &endpoints.provider(), &token).await {
+            tracing::warn!(error = %e, "Google token revocation failed; removing local sign-in anyway");
+        }
+    }
+    let mut guard = db.lock().map_err(|_| poisoned())?;
+    accounts::disconnect(&mut guard, secrets, id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::AccountStatus;
     use crate::credentials::{self, NewClientCredential};
     use crate::oauth::browser::testing::CallbackBrowser;
     use crate::oauth::http::client as http_client;
-    use crate::platform::PlatformId;
-    use crate::secrets::{MemorySecretStore, SecretKey};
+    use crate::secrets::MemorySecretStore;
     use serde_json::json;
     use std::time::Duration;
     use wiremock::matchers::{body_string_contains, header, method, path, query_param};
