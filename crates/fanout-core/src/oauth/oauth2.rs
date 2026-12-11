@@ -55,8 +55,77 @@ pub struct PendingAuthorization {
 
 /// Build the authorization URL with a fresh state and PKCE verifier. Pure; no network.
 pub fn authorization_request(provider: &Provider, client: &OAuthClient, redirect_uri: &str) -> PendingAuthorization {
-    let _ = (provider, client, redirect_uri, METHOD);
-    todo!("authorization_request")
+    let state = ExpectedState::generate();
+    let pkce = Pkce::generate();
+    let mut url = provider.auth_url.clone();
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("response_type", "code")
+            .append_pair("client_id", &client.id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("scope", &provider.scopes.join(" "))
+            .append_pair("state", state.value())
+            .append_pair("code_challenge", pkce.challenge())
+            .append_pair("code_challenge_method", METHOD);
+        for (k, v) in &provider.extra_auth_params {
+            q.append_pair(k, v);
+        }
+    }
+    PendingAuthorization {
+        url,
+        state,
+        redirect_uri: redirect_uri.to_owned(),
+        pkce,
+    }
+}
+
+fn host_of(url: &Url) -> String {
+    url.host_str().unwrap_or("the sign-in server").to_owned()
+}
+
+/// POST a form to the token endpoint and parse the token response.
+async fn token_request(
+    http: &Client,
+    provider: &Provider,
+    client: &OAuthClient,
+    mut form: Vec<(&str, &str)>,
+) -> Result<TokenSet, AuthError> {
+    form.push(("client_id", &client.id));
+    if let Some(secret) = &client.secret {
+        form.push(("client_secret", secret.expose()));
+    }
+    let resp = http
+        .post(provider.token_url.clone())
+        .header("accept", "application/json")
+        .form(&form)
+        .send()
+        .await
+        .map_err(|_| AuthError::Network(host_of(&provider.token_url)))?;
+    let status = resp.status();
+    let body = read_json(resp).await?;
+    if !status.is_success() {
+        let code = body.get("error").and_then(|e| e.as_str()).unwrap_or_default();
+        return Err(match code {
+            "invalid_grant" => AuthError::InvalidGrant,
+            "invalid_client" | "unauthorized_client" => AuthError::Invalid(format!(
+                "{} rejected the client ID or secret. Check them in Settings.",
+                provider.name
+            )),
+            _ => AuthError::Protocol(format!("token endpoint returned {status} {code}")),
+        });
+    }
+    let text = |k: &str| body.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let access = text("access_token").ok_or_else(|| AuthError::Protocol("no access_token in the response".into()))?;
+    let expires_at = body
+        .get("expires_in")
+        .and_then(serde_json::Value::as_i64)
+        .map(|secs| OffsetDateTime::now_utc() + time::Duration::seconds(secs));
+    Ok(TokenSet {
+        access: SecretString::new(access),
+        refresh: text("refresh_token").map(SecretString::new),
+        expires_at,
+        scope: text("scope").unwrap_or_default().to_owned(),
+    })
 }
 
 /// Exchange the authorization code for tokens.
@@ -67,8 +136,13 @@ pub async fn exchange_code(
     pending: &PendingAuthorization,
     code: &SecretString,
 ) -> Result<TokenSet, AuthError> {
-    let _ = (http, provider, client, pending, code);
-    todo!("exchange_code")
+    let form = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code.expose()),
+        ("redirect_uri", pending.redirect_uri.as_str()),
+        ("code_verifier", pending.pkce.verifier().expose()),
+    ];
+    token_request(http, provider, client, form).await
 }
 
 /// Use a refresh token. The response may omit a new refresh token; the caller keeps the old one.
@@ -78,14 +152,27 @@ pub async fn refresh(
     client: &OAuthClient,
     refresh_token: &SecretString,
 ) -> Result<TokenSet, AuthError> {
-    let _ = (http, provider, client, refresh_token);
-    todo!("refresh")
+    let form = vec![
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token.expose()),
+    ];
+    token_request(http, provider, client, form).await
 }
 
 /// Revoke a token at the provider, where supported.
 pub async fn revoke(http: &Client, provider: &Provider, token: &SecretString) -> Result<(), AuthError> {
-    let _ = (http, provider, token);
-    todo!("revoke")
+    let Some(url) = &provider.revoke_url else { return Ok(()) };
+    let resp = http
+        .post(url.clone())
+        .form(&[("token", token.expose())])
+        .send()
+        .await
+        .map_err(|_| AuthError::Network(host_of(url)))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(AuthError::Protocol(format!("revocation returned {}", resp.status())))
+    }
 }
 
 /// Full interactive sign-in: loopback listener on a random port, system browser, code exchange.
@@ -97,19 +184,15 @@ pub async fn authorize(
     loopback: &LoopbackConfig,
     cancel: CancellationToken,
 ) -> Result<TokenSet, AuthError> {
-    let _ = (
-        http,
-        provider,
-        client,
-        browser,
-        loopback,
-        cancel,
-        check_authorization_url,
-        LoopbackListener::bind,
-        RedirectPort::Random,
-        read_json,
-    );
-    todo!("authorize")
+    let listener = LoopbackListener::bind(RedirectPort::Random).await?;
+    let pending = authorization_request(provider, client, &listener.redirect_uri());
+    let url = check_authorization_url(pending.url.as_str(), provider.allow_insecure)
+        .map_err(|e| AuthError::Invalid(e.to_string()))?;
+    browser
+        .open(&url)
+        .map_err(|e| AuthError::Invalid(format!("Could not open your web browser ({e}).")))?;
+    let callback = listener.wait(&pending.state, loopback, cancel).await?;
+    exchange_code(http, provider, client, &pending, &callback.code).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -200,15 +283,9 @@ mod tests {
             .mount(&server)
             .await;
         let before = OffsetDateTime::now_utc();
-        let t = exchange_code(
-            &http_client(),
-            &p,
-            &client(),
-            &pending,
-            &SecretString::new("the-code"),
-        )
-        .await
-        .unwrap();
+        let t = exchange_code(&http_client(), &p, &client(), &pending, &SecretString::new("the-code"))
+            .await
+            .unwrap();
         assert_eq!(t.access.expose(), "ya29.access");
         assert_eq!(t.refresh.unwrap().expose(), "1//refresh");
         assert_eq!(t.scope, "scope.a scope.b");
@@ -278,9 +355,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        revoke(&http_client(), &p, &SecretString::new("tok"))
-            .await
-            .unwrap();
+        revoke(&http_client(), &p, &SecretString::new("tok")).await.unwrap();
 
         let server = MockServer::start().await;
         let p = provider(&server.uri());
@@ -288,16 +363,12 @@ mod tests {
             .respond_with(ResponseTemplate::new(400))
             .mount(&server)
             .await;
-        assert!(revoke(&http_client(), &p, &SecretString::new("tok"))
-            .await
-            .is_err());
+        assert!(revoke(&http_client(), &p, &SecretString::new("tok")).await.is_err());
         let none = Provider {
             revoke_url: None,
             ..provider(&server.uri())
         };
-        revoke(&http_client(), &none, &SecretString::new("tok"))
-            .await
-            .unwrap();
+        revoke(&http_client(), &none, &SecretString::new("tok")).await.unwrap();
     }
 
     #[test]
