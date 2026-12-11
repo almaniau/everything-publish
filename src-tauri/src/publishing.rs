@@ -1,8 +1,9 @@
-//! Command logic: accounts (Bluesky and YouTube connect), videos, and publish jobs.
+//! Command logic: accounts (Bluesky, YouTube, and Meta connect), videos, and publish jobs.
 //! Plain functions over [`AppState`]; `commands.rs` adds the window glue and task spawning.
 
 use fanout_core::accounts::{self, ConnectedAccount};
 use fanout_core::adapters::bluesky::auth as bsky_auth;
+use fanout_core::adapters::meta::auth as meta_auth;
 use fanout_core::adapters::registry;
 use fanout_core::adapters::youtube::auth as yt_auth;
 use fanout_core::catalog;
@@ -109,6 +110,34 @@ pub async fn connect_youtube(
     Ok(yt_auth::save(&mut db, secrets.as_ref(), &connected)?)
 }
 
+/// Interactive Meta sign-in with the user's own Meta app (from Settings). Saves one account
+/// per Facebook Page granted and one per Instagram professional account linked to it.
+/// Fails closed without the keychain, and checks the credential before opening a browser.
+pub async fn connect_meta(
+    state: &AppState,
+    browser: &dyn Browser,
+    credential_id: Uuid,
+) -> ApiResult<Vec<ConnectedAccount>> {
+    let secrets = secrets(state)?.clone();
+    let (client, port) = meta_auth::load_client(&*db(state)?, secrets.as_ref(), credential_id)?;
+    let cancel = begin_connect(state)?;
+    let result = meta_auth::connect(
+        &state.http,
+        &state.meta,
+        &client,
+        credential_id,
+        port,
+        browser,
+        &state.loopback,
+        cancel.clone(),
+    )
+    .await;
+    end_connect(state, &cancel);
+    let connected = result?;
+    let mut db = db(state)?;
+    Ok(meta_auth::save(&mut db, secrets.as_ref(), &connected)?)
+}
+
 /// Register a new sign-in attempt, cancelling any older one.
 fn begin_connect(state: &AppState) -> ApiResult<CancellationToken> {
     let cancel = CancellationToken::new();
@@ -144,6 +173,9 @@ pub async fn disconnect_account(state: &AppState, id: Uuid) -> ApiResult<()> {
     match platform {
         PlatformId::Youtube => {
             Ok(yt_auth::disconnect(&state.http, &state.youtube, &state.db, secrets.as_ref(), id).await?)
+        }
+        PlatformId::FacebookPage | PlatformId::Instagram => {
+            Ok(meta_auth::disconnect(&state.http, &state.meta, &state.db, secrets.as_ref(), id).await?)
         }
         _ => Ok(bsky_auth::disconnect(&state.http, &state.nonces, &state.db, secrets.as_ref(), id).await?),
     }
@@ -184,6 +216,9 @@ pub struct PublishInput {
     /// YouTube "made for kids" declaration; required, never defaulted.
     #[serde(default)]
     pub made_for_kids: Option<bool>,
+    /// Instagram: also show the reel in the profile grid. Unset means yes.
+    #[serde(default)]
+    pub share_to_feed: Option<bool>,
 }
 
 /// Validate for every target platform with its own rules, then create pending jobs.
@@ -210,7 +245,7 @@ pub fn publish_now(state: &AppState, input: PublishInput) -> ApiResult<Vec<Job>>
         title: trimmed(input.title),
         privacy: input.privacy,
         made_for_kids: input.made_for_kids,
-        share_to_feed: None,
+        share_to_feed: input.share_to_feed,
     };
     let media = video.media_info();
     let issues: Vec<String> = platforms
@@ -269,7 +304,7 @@ pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {
         endpoints: state.bluesky.clone(),
         poll: state.poll,
         youtube: state.youtube.clone(),
-        meta: fanout_core::adapters::meta::Endpoints::default(),
+        meta: state.meta.clone(),
     })
 }
 
@@ -423,7 +458,8 @@ mod tests {
             client_id: "123.apps.googleusercontent.com".into(),
             client_secret: secret.map(SecretString::new),
             redirect_mode: None,
-            redirect_port: None,
+            // Meta apps use a fixed localhost redirect.
+            redirect_port: (platform == PlatformId::FacebookPage).then_some(53682),
             instance_url: None,
         };
         credentials::create(&mut guard, st.secrets.as_ref().unwrap().as_ref(), new)

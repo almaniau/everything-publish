@@ -13,6 +13,7 @@ pub const COMMANDS: &[&str] = &[
     "list_accounts",
     "connect_bluesky",
     "connect_youtube",
+    "connect_meta",
     "cancel_connect",
     "disconnect_account",
     "choose_video",
