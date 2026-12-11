@@ -3,8 +3,14 @@
 //!
 //! - `auth`: one sign-in (fixed `localhost` loopback port, PKCE), long-lived user token, Page
 //!   tokens, linked Instagram accounts; disconnect revokes the app's permissions.
+//! - `instagram`: Reels through a resumable container (upload to `rupload.facebook.com`, no
+//!   public URL), processing poll, `media_publish`.
+//! - `facebook`: Page Reels (`video_reels`) for vertical clips up to 90 seconds, Page video
+//!   (`videos`) for the rest, both uploaded to `rupload.facebook.com`.
 
 pub mod auth;
+pub mod facebook;
+pub mod instagram;
 
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -93,6 +99,12 @@ impl Endpoints {
     }
 }
 
+/// Persists a publish checkpoint (as JSON) and reports progress. Implemented by the runner.
+pub trait Progress: Send {
+    fn checkpoint(&mut self, phase: super::Phase, cp: &Value) -> Result<(), PublishError>;
+    fn progress(&mut self, pct: u8);
+}
+
 /// The redirect URI to register in the Meta app for `port`.
 pub fn redirect_uri(port: u16) -> String {
     format!("http://localhost:{port}/callback")
@@ -123,6 +135,55 @@ pub fn graph_error(status: StatusCode, body: &Value) -> PublishError {
             PublishError::Validation(format!("Meta rejected the post ({status})."))
         }
         (None, _) => PublishError::Transient(format!("Meta answered {status}.")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::media::probe::{MediaInfo, VideoStream};
+
+    pub fn media(w: u32, h: u32, rotation: u32, ms: u64) -> MediaInfo {
+        MediaInfo {
+            size_bytes: 256,
+            duration_ms: Some(ms),
+            container: "mp4".into(),
+            video: Some(VideoStream {
+                codec: "h264".into(),
+                width: w,
+                height: h,
+                rotation,
+                fps: Some(30.0),
+            }),
+            audio: None,
+        }
+    }
+
+    /// Records checkpoints and progress.
+    #[derive(Default)]
+    pub struct Sink {
+        pub saved: Vec<(super::super::Phase, Value)>,
+        pub pct: Vec<u8>,
+    }
+
+    impl Progress for Sink {
+        fn checkpoint(&mut self, phase: super::super::Phase, cp: &Value) -> Result<(), PublishError> {
+            self.saved.push((phase, cp.clone()));
+            Ok(())
+        }
+        fn progress(&mut self, pct: u8) {
+            self.pct.push(pct);
+        }
+    }
+
+    /// A 256-byte stand-in video file.
+    pub fn clip() -> (tempfile::TempDir, std::path::PathBuf) {
+        #[allow(clippy::unwrap_used)]
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clip.mp4");
+        #[allow(clippy::unwrap_used)]
+        std::fs::write(&file, vec![7u8; 256]).unwrap();
+        (dir, file)
     }
 }
 
