@@ -353,7 +353,28 @@ TDD rule for every phase: write failing tests first (unit, then adapter conforma
 - Tests: loopback hardening (wrong host, wrong state, replay, timeout), DPoP nonce retry, wiremock Bluesky flows, grapheme counting, idempotent rkey reconcile.
 - Exit: connect Bluesky, drop a compliant MP4, publish, see `published` with a link.
 
-### Phase 3: Adapter abstraction, Mastodon, stub platform, E2E harness
+### Roadmap rework (2026-12-11)
+
+The user asked for the short-form video platforms first, on Windows. Phases 3 onward were
+reordered: YouTube, then Meta, then TikTok, then the media pipeline, then more platforms.
+Bluesky stays. Mastodon moves to Phase 7. Every phase ends with a green windows-installer
+artifact the user can install. Each phase starts with a short check of the vendor docs and the
+user's real account, since Phase 0 live verification is still open.
+
+| Phase | What ships | What the user does once |
+|---|---|---|
+| **3. Platform framework + YouTube (Shorts)** | Registry dispatch (`adapters/registry.rs`), generic OAuth2 + PKCE client (`oauth/oauth2.rs`), Accounts page listing every platform, YouTube resumable upload with title, description, privacy, made-for-kids, Shorts hint, `limited(private_only)` | Google Cloud project, YouTube Data API v3, Desktop OAuth client, consent screen In production (`docs/setup/youtube.md`) |
+| **4. Meta: Instagram Reels + Facebook Page** | Facebook Login on a fixed loopback port, Page and IG account discovery, IG Reels resumable upload (`rupload.facebook.com`, no public URL), FB Page video/Reels, `content_publishing_limit` read live | Meta developer app (development mode), Facebook Login, the redirect URI Fanout shows, IG Business/Creator linked to the Page |
+| **5. TikTok** | Login Kit desktop (hex PKCE, wildcard port), `creator_info`, compliance UI, draft-to-inbox by default, private direct post optional | TikTok developer app (unaudited); drafts land in the TikTok inbox |
+| **6. Short-form media pipeline** | 9:16 or per-platform renditions (pad or crop, fps and size caps, H.264/AAC), cover frame picker, per-platform validation panel | None |
+| **7. More short-form platforms** | API: LinkedIn (personal), Mastodon. Assisted Manual: X, Snapchat Spotlight, Threads, Pinterest (Threads needs a public video URL [S], Pinterest needs app review [S]; verify first) | Per platform setup guide |
+| **8. Scheduling, tray, catch-up** | As the original Phase 9 below | None |
+| **9. Packaging** | Code signing (SignPath, free for open source), auto-update | None |
+
+The original Phase 3 to 10 sections below are kept for their file and test detail; where they
+conflict with this table, the table wins.
+
+### (original) Phase 3: Adapter abstraction, Mastodon, stub platform, E2E harness
 - Extract `src-tauri/src/adapters/{mod.rs (trait), registry.rs, errors.rs, conformance.rs}`; refit Bluesky.
 - `src-tauri/src/adapters/mastodon/{mod.rs, register.rs, upload.rs (v2 media async + poll), status.rs}`
 - `src-tauri/src/adapters/stub/mod.rs` (configurable failure injection: 429, 5xx, crash points, quota, auth expiry)
@@ -361,7 +382,7 @@ TDD rule for every phase: write failing tests first (unit, then adapter conforma
 - Tests: the conformance suite passes for Bluesky, Mastodon, and stub.
 - Exit: publish one video to Bluesky and Mastodon in one action.
 
-### Phase 4: Queue robustness and YouTube
+### (original) Phase 4: Queue robustness and YouTube
 - `src-tauri/src/queue/{state_machine.rs, worker.rs, backoff.rs, claim.rs, recovery.rs}`
 - `src-tauri/src/http/{client.rs, resumable.rs, chunked.rs}`
 - `src-tauri/src/adapters/youtube/{mod.rs, auth.rs, upload.rs (resumable session), thumbnail.rs, quota.rs, errors.rs}`; `db/repo/quota.rs`
@@ -369,38 +390,38 @@ TDD rule for every phase: write failing tests first (unit, then adapter conforma
 - Tests: proptest state machine (no illegal transitions, every failure path terminal or retryable), backoff bounds, crash-resume at each checkpoint, quota exhaustion reschedule, effective-privacy maps to `limited`.
 - Exit: partial failure demo: YouTube fails, Bluesky and Mastodon succeed, retry only YouTube.
 
-### Phase 5: Media pipeline
+### (original) Phase 5: Media pipeline
 - `src-tauri/src/media/{spec.rs (canonical spec + hash), plan.rs (dedupe), render.rs (two-pass, pad/crop, fps cap), thumbnail.rs, proxy.rs (preview), progress.rs, sidecar.rs or download.rs (per Q1)}`
 - `src-tauri/limits/*.json` seed limits with `verified_on`
 - UI: per-platform validation panel, frame picker, preview with aspect overlay.
 - Tests: spec hashing and dedupe, bitrate math, generated fixtures via `ffmpeg -f lavfi testsrc` (portrait, landscape, rotated, VFR, no-audio, oversize), `-protocol_whitelist` enforcement.
 - Exit: one 4K landscape source yields correct renditions for every enabled platform.
 
-### Phase 6: Meta (Facebook Page + Instagram Reels)
+### (original) Phase 6: Meta (Facebook Page + Instagram Reels)
 - `src-tauri/src/adapters/meta/{auth.rs (FB Login, long-lived user token, Page tokens), pages.rs, facebook_video.rs (resumable), instagram_reels.rs (container, rupload, status poll, media_publish), limits.rs (content_publishing_limit), errors.rs}`
 - Guides: `ui/src/guides/{meta.md}` covering dev-mode app, roles, Page linking, fixed redirect URI.
 - Tests: container lifecycle, rupload offset resume, publish reconcile via container `status_code`, quota exhaustion.
 - Exit: post to own Page and linked Instagram from one connection.
 
-### Phase 7: TikTok
+### (original) Phase 7: TikTok
 - `src-tauri/src/adapters/tiktok/{auth.rs (hex PKCE, wildcard loopback), creator_info.rs, inbox.rs, direct_post.rs, chunks.rs, status.rs, errors.rs}`
 - UI: TikTok compliance block; mode switch (draft-to-inbox default, private direct post).
 - Tests: chunk math, `unaudited_client_can_only_post_to_private_accounts` mapping to an actionable error, `limited(draft_inbox)` and `limited(private_only)`.
 - Exit: draft lands in the TikTok inbox; private direct post works with a private account.
 
-### Phase 8: LinkedIn
+### (original) Phase 8: LinkedIn
 - `src-tauri/src/adapters/linkedin/{auth.rs, videos.rs (initialize, parts, finalize, AVAILABLE poll), posts.rs, legacy_assets.rs (fallback if Phase 0 says so), errors.rs}`
 - Tests: ETag ordering, 60-day expiry warning, `outcome_unknown` path.
 - Exit: video post on personal profile.
 
-### Phase 9: Scheduling, catch-up, tray, Assisted Manual
+### (original) Phase 9: Scheduling, catch-up, tray, Assisted Manual
 - `src-tauri/src/scheduler/{mod.rs, timer.rs, catchup.rs, power.rs (resume events, keep-awake)}`, `src-tauri/src/tray.rs`
 - `src-tauri/src/adapters/manual/mod.rs` (X and any platform: clipboard, open URL, reveal file, mark posted)
 - UI: schedule picker, catch-up dialog, tray menu, OS notifications.
 - Tests: fake clock for due times, DST boundaries, catch-up policies, sleep/resume rearm.
 - Exit: schedule three platforms, quit, relaunch after the time, catch-up dialog publishes them.
 
-### Phase 10: Packaging and distribution
+### (original) Phase 10: Packaging and distribution
 - `src-tauri/tauri.conf.json` bundle targets (DMG, MSI/NSIS, AppImage, deb, rpm), updater config, `.github/workflows/release.yml` (build matrix, minisign signing, `latest.json`), `docs/INSTALL.md` (unsigned-install steps per OS), third-party license bundle including ffmpeg.
 - Exit: tagged release produces installers; an older build auto-updates to it.
 

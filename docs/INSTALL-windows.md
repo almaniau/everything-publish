@@ -24,9 +24,15 @@ FFmpeg is included, so you don't need to install it. Fanout finds the bundled `f
 ## 3. First run
 
 1. Open **Settings**. If a red "Your OS keychain is unavailable" banner appears, Fanout cannot save sign-ins; on a normal Windows account Credential Manager is available and no banner shows.
-2. In **Accounts**, enter your Bluesky handle and click **Connect**. Your browser opens the Bluesky sign-in page. After you approve, the browser hands the sign-in back to Fanout on a one-time `127.0.0.1` address, which no other device can reach.
-3. In **Compose**, click **Choose video…**, write the post and alt text, tick the account, and click **Publish now**.
-4. Watch progress in **Dashboard**. When the post is live, **Open post** opens it on bsky.app.
+2. In **Accounts**, connect at least one account:
+   - **Bluesky**: enter your handle and click **Connect**.
+   - **YouTube**: one-time Google setup first, see [setup/youtube.md](setup/youtube.md); then click **Connect YouTube**.
+
+   Your browser opens the platform's sign-in page. After you approve, the browser hands the sign-in back to Fanout on a one-time `127.0.0.1` address, which no other device can reach.
+3. In **Compose**, click **Choose video…**, write the post, tick the accounts, and fill in what each platform asks for (YouTube: title, who can see it, and made for kids). Click **Publish now**.
+4. Watch progress in **Dashboard**. **Open post** opens the post on bsky.app or youtube.com. "Published with limits" means the platform accepted the post with a restriction, which the row explains.
+
+Instagram, Facebook, TikTok, and more show as **Coming soon** on the Accounts page; see the roadmap in `docs/PLAN.md` section 9.
 
 ## Where Fanout keeps things
 

@@ -181,7 +181,7 @@ async fn attempt_youtube(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video
             id: up.video_id,
             url,
             code: "private_only",
-            message: "YouTube kept this video private. Google locks uploads from unverified Google Cloud projects to private; change it in YouTube Studio, or see the setup guide.".into(),
+            message: "YouTube kept this video private. Google can lock uploads to private until your Google Cloud project passes the free YouTube API audit; see the YouTube setup guide.".into(),
         });
     }
     Ok(Outcome::Published { id: up.video_id, url })
