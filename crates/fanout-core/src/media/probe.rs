@@ -305,6 +305,21 @@ mod tests {
         }
     }
 
+    /// Windows `canonicalize` returns `\\?\C:\...` paths; those must not be
+    /// stored, shown, or handed to ffprobe.
+    #[cfg(windows)]
+    #[test]
+    fn validated_paths_have_no_verbatim_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("clip.mp4");
+        std::fs::write(&f, b"x").unwrap();
+        let p = validate_source_path(f.to_str().unwrap()).unwrap();
+        let s = p.to_string_lossy();
+        assert!(!s.starts_with(r"\\?\"), "{s}");
+        assert_eq!(s.as_bytes().get(1), Some(&b':'), "{s}");
+        assert!(p.is_absolute());
+    }
+
     #[tokio::test]
     async fn probe_reports_missing_ffprobe() {
         let dir = tempfile::tempdir().unwrap();

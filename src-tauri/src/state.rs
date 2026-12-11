@@ -28,8 +28,14 @@ pub struct AppState {
     pub connect_cancel: Mutex<Option<CancellationToken>>,
     /// `PATH` captured at startup, for locating ffprobe.
     pub path_env: Option<OsString>,
-    /// Bundled ffmpeg sidecar folder (Phase 10).
+    /// Folder holding the bundled ffmpeg/ffprobe sidecars (next to the app executable).
     pub bundled_dir: Option<PathBuf>,
+}
+
+/// The folder Tauri installs `externalBin` sidecars into: the executable's own folder.
+pub fn bundled_dir_for(exe: &Path) -> Option<PathBuf> {
+    let _ = exe;
+    todo!("bundled_dir_for")
 }
 
 impl AppState {
@@ -80,5 +86,20 @@ mod tests {
         if let Err(reason) = &state.secrets {
             assert!(!reason.is_empty());
         }
+        let exe = std::env::current_exe().expect("current exe");
+        assert_eq!(state.bundled_dir.as_deref(), exe.parent());
+    }
+
+    #[test]
+    fn bundled_dir_is_the_executable_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("Fanout.exe");
+        assert_eq!(bundled_dir_for(&exe).as_deref(), Some(dir.path()));
+    }
+
+    #[test]
+    fn bare_executable_name_has_no_bundled_dir() {
+        assert_eq!(bundled_dir_for(Path::new("Fanout.exe")), None);
+        assert_eq!(bundled_dir_for(Path::new("")), None);
     }
 }
