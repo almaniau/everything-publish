@@ -72,3 +72,51 @@ fn ffmpeg_download_is_pinned_and_checksum_verified() {
 fn sidecar_binaries_are_never_committed() {
     assert!(read(".gitignore").lines().any(|l| l.trim() == "/src-tauri/binaries/"));
 }
+
+#[test]
+fn ci_runs_real_ffmpeg_tests_on_windows_and_uses_live_runner_images() {
+    let ci = read(".github/workflows/ci.yml");
+    assert!(
+        ci.contains("scripts/fetch-ffmpeg-windows.sh"),
+        "Windows job does not fetch FFmpeg"
+    );
+    assert!(ci.contains("runner.os == 'Windows'"));
+    assert!(
+        ci.matches("FANOUT_FFMPEG_TEST=1").count() >= 2,
+        "Windows does not run real-ffmpeg tests"
+    );
+    assert!(!ci.contains("macos-14"), "macos-14 runner images are retired");
+}
+
+#[test]
+fn installer_workflow_builds_smoke_tests_then_uploads() {
+    let wf = read(".github/workflows/windows-installer.yml");
+    let build = wf.find("tauri build").expect("builds with the Tauri CLI");
+    let smoke = wf
+        .find("scripts/windows-smoke.ps1")
+        .expect("runs the installed-app smoke test");
+    let upload = wf.find("actions/upload-artifact").expect("uploads the installer");
+    assert!(build < smoke && smoke < upload, "order must be build, smoke, upload");
+    assert!(wf.contains("windows-2022"));
+    assert!(wf.contains("bundle/nsis/"));
+    assert!(wf.contains("workflow_dispatch"));
+}
+
+#[test]
+fn smoke_test_checks_install_sidecars_launch_data_and_uninstall() {
+    let ps = read("scripts/windows-smoke.ps1");
+    for needle in [
+        "'/S'",
+        "ffprobe.exe",
+        "ffmpeg.exe",
+        "HasExited",
+        "app.fanout.desktop",
+        "fanout.db",
+        "fanout.log",
+        "panicked",
+        "keychain unavailable",
+        "uninstall.exe",
+    ] {
+        assert!(ps.contains(needle), "smoke script does not check {needle}");
+    }
+}
