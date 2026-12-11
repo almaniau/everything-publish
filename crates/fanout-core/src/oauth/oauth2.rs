@@ -1,0 +1,385 @@
+//! Generic OAuth 2.0 authorization-code flow for desktop apps (RFC 6749, RFC 7636 PKCE,
+//! RFC 8252 loopback redirect). Used by Google (YouTube) now, and by Meta and TikTok later.
+//!
+//! The client ID and optional secret are the user's own (bring your own credentials). Tokens
+//! are returned to the caller, which stores them only in the OS keychain.
+
+use reqwest::Client;
+use time::OffsetDateTime;
+use url::Url;
+
+use super::atproto::AuthError;
+use super::browser::{check_authorization_url, Browser};
+use super::http::read_json;
+use super::loopback::{CancellationToken, LoopbackConfig, LoopbackListener, RedirectPort};
+use super::pkce::{Pkce, METHOD};
+use super::state::ExpectedState;
+use crate::secrets::SecretString;
+
+/// A provider's endpoints and the scopes this app asks for.
+#[derive(Debug, Clone)]
+pub struct Provider {
+    pub name: &'static str,
+    pub auth_url: Url,
+    pub token_url: Url,
+    pub revoke_url: Option<Url>,
+    pub scopes: Vec<String>,
+    /// Extra authorization parameters, such as Google's `access_type=offline`.
+    pub extra_auth_params: Vec<(String, String)>,
+    /// Permits `http://127.0.0.1` endpoints for tests. Never set in the app.
+    pub allow_insecure: bool,
+}
+
+/// The user's registered developer app.
+#[derive(Debug, Clone)]
+pub struct OAuthClient {
+    pub id: String,
+    pub secret: Option<SecretString>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TokenSet {
+    pub access: SecretString,
+    pub refresh: Option<SecretString>,
+    pub expires_at: Option<OffsetDateTime>,
+    pub scope: String,
+}
+
+/// An authorization request waiting for the browser round trip.
+pub struct PendingAuthorization {
+    pub url: Url,
+    pub state: ExpectedState,
+    pub redirect_uri: String,
+    pkce: Pkce,
+}
+
+/// Build the authorization URL with a fresh state and PKCE verifier. Pure; no network.
+pub fn authorization_request(provider: &Provider, client: &OAuthClient, redirect_uri: &str) -> PendingAuthorization {
+    let _ = (provider, client, redirect_uri, METHOD);
+    todo!("authorization_request")
+}
+
+/// Exchange the authorization code for tokens.
+pub async fn exchange_code(
+    http: &Client,
+    provider: &Provider,
+    client: &OAuthClient,
+    pending: &PendingAuthorization,
+    code: &SecretString,
+) -> Result<TokenSet, AuthError> {
+    let _ = (http, provider, client, pending, code);
+    todo!("exchange_code")
+}
+
+/// Use a refresh token. The response may omit a new refresh token; the caller keeps the old one.
+pub async fn refresh(
+    http: &Client,
+    provider: &Provider,
+    client: &OAuthClient,
+    refresh_token: &SecretString,
+) -> Result<TokenSet, AuthError> {
+    let _ = (http, provider, client, refresh_token);
+    todo!("refresh")
+}
+
+/// Revoke a token at the provider, where supported.
+pub async fn revoke(http: &Client, provider: &Provider, token: &SecretString) -> Result<(), AuthError> {
+    let _ = (http, provider, token);
+    todo!("revoke")
+}
+
+/// Full interactive sign-in: loopback listener on a random port, system browser, code exchange.
+pub async fn authorize(
+    http: &Client,
+    provider: &Provider,
+    client: &OAuthClient,
+    browser: &dyn Browser,
+    loopback: &LoopbackConfig,
+    cancel: CancellationToken,
+) -> Result<TokenSet, AuthError> {
+    let _ = (
+        http,
+        provider,
+        client,
+        browser,
+        loopback,
+        cancel,
+        check_authorization_url,
+        LoopbackListener::bind,
+        RedirectPort::Random,
+        read_json,
+    );
+    todo!("authorize")
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use super::*;
+
+    /// A provider whose endpoints live on a local mock server.
+    pub fn provider(base: &str) -> Provider {
+        #[allow(clippy::unwrap_used)]
+        let u = |p: &str| Url::parse(&format!("{base}{p}")).unwrap();
+        Provider {
+            name: "Test",
+            auth_url: u("/o/oauth2/auth"),
+            token_url: u("/token"),
+            revoke_url: Some(u("/revoke")),
+            scopes: vec!["scope.a".into(), "scope.b".into()],
+            extra_auth_params: vec![("access_type".into(), "offline".into())],
+            allow_insecure: true,
+        }
+    }
+
+    pub fn client() -> OAuthClient {
+        OAuthClient {
+            id: "client-123.apps".into(),
+            secret: Some(SecretString::new("shh-client-secret".to_owned())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{client, provider};
+    use super::*;
+    use crate::oauth::http::client as http_client;
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn query(url: &Url) -> HashMap<String, String> {
+        url.query_pairs().into_owned().collect()
+    }
+
+    #[test]
+    fn authorization_url_carries_pkce_state_scopes_and_no_secret() {
+        let p = provider("https://auth.example");
+        let pending = authorization_request(&p, &client(), "http://127.0.0.1:5555/callback");
+        let q = query(&pending.url);
+        assert_eq!(pending.url.path(), "/o/oauth2/auth");
+        assert_eq!(q["response_type"], "code");
+        assert_eq!(q["client_id"], "client-123.apps");
+        assert_eq!(q["redirect_uri"], "http://127.0.0.1:5555/callback");
+        assert_eq!(q["scope"], "scope.a scope.b");
+        assert_eq!(q["code_challenge_method"], "S256");
+        assert_eq!(q["code_challenge"], pending.pkce.challenge());
+        assert_eq!(q["state"], pending.state.value());
+        assert_eq!(q["access_type"], "offline");
+        assert!(!pending.url.as_str().contains("shh-client-secret"));
+        let other = authorization_request(&p, &client(), "http://127.0.0.1:5555/callback");
+        assert_ne!(query(&other.url)["state"], q["state"], "fresh state per attempt");
+    }
+
+    #[tokio::test]
+    async fn exchange_sends_verifier_and_secret_and_parses_tokens() {
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        let pending = authorization_request(&p, &client(), "http://127.0.0.1:5555/callback");
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=authorization_code"))
+            .and(body_string_contains("code=the-code"))
+            .and(body_string_contains(format!(
+                "code_verifier={}",
+                pending.pkce.verifier().expose()
+            )))
+            .and(body_string_contains("client_secret=shh-client-secret"))
+            .and(body_string_contains(
+                "redirect_uri=http%3A%2F%2F127.0.0.1%3A5555%2Fcallback",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "ya29.access", "refresh_token": "1//refresh",
+                "expires_in": 3599, "scope": "scope.a scope.b", "token_type": "Bearer"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let before = OffsetDateTime::now_utc();
+        let t = exchange_code(
+            &http_client(),
+            &p,
+            &client(),
+            &pending,
+            &SecretString::new("the-code"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(t.access.expose(), "ya29.access");
+        assert_eq!(t.refresh.unwrap().expose(), "1//refresh");
+        assert_eq!(t.scope, "scope.a scope.b");
+        let exp = t.expires_at.unwrap();
+        assert!(exp > before + time::Duration::seconds(3500) && exp < before + time::Duration::seconds(3700));
+    }
+
+    #[tokio::test]
+    async fn token_errors_map_to_actionable_auth_errors() {
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        Mock::given(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"})))
+            .mount(&server)
+            .await;
+        let r = refresh(&http_client(), &p, &client(), &SecretString::new("old")).await;
+        assert!(matches!(r, Err(AuthError::InvalidGrant)), "{r:?}");
+
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        Mock::given(path("/token"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "invalid_client"})))
+            .mount(&server)
+            .await;
+        let r = refresh(&http_client(), &p, &client(), &SecretString::new("old")).await;
+        match r {
+            Err(AuthError::Invalid(m)) => assert!(m.contains("Settings"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        Mock::given(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"token_type": "Bearer"})))
+            .mount(&server)
+            .await;
+        let r = refresh(&http_client(), &p, &client(), &SecretString::new("old")).await;
+        assert!(matches!(r, Err(AuthError::Protocol(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn refresh_without_a_new_refresh_token_returns_none() {
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        Mock::given(path("/token"))
+            .and(body_string_contains("refresh_token=old"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"access_token": "new-access", "expires_in": 60})),
+            )
+            .mount(&server)
+            .await;
+        let t = refresh(&http_client(), &p, &client(), &SecretString::new("old"))
+            .await
+            .unwrap();
+        assert_eq!(t.access.expose(), "new-access");
+        assert!(t.refresh.is_none());
+    }
+
+    #[tokio::test]
+    async fn revoke_posts_the_token_and_reports_failure() {
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        Mock::given(path("/revoke"))
+            .and(body_string_contains("token=tok"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        revoke(&http_client(), &p, &SecretString::new("tok"))
+            .await
+            .unwrap();
+
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        Mock::given(path("/revoke"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        assert!(revoke(&http_client(), &p, &SecretString::new("tok"))
+            .await
+            .is_err());
+        let none = Provider {
+            revoke_url: None,
+            ..provider(&server.uri())
+        };
+        revoke(&http_client(), &none, &SecretString::new("tok"))
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn tokens_never_show_in_debug_output() {
+        let t = TokenSet {
+            access: SecretString::new("canary-access"),
+            refresh: Some(SecretString::new("canary-refresh")),
+            expires_at: None,
+            scope: String::new(),
+        };
+        let dbg = format!("{t:?} {:?}", client());
+        assert!(!dbg.contains("canary") && !dbg.contains("shh-client-secret"), "{dbg}");
+    }
+
+    /// Plays the browser: answers the loopback with the state from the authorization URL.
+    struct CallbackBrowser {
+        opened: Mutex<Vec<Url>>,
+    }
+
+    impl Browser for CallbackBrowser {
+        fn open(&self, url: &Url) -> Result<(), String> {
+            self.opened.lock().unwrap().push(url.clone());
+            let q = query(url);
+            let port = Url::parse(&q["redirect_uri"]).unwrap().port().unwrap();
+            let target = format!("/callback?code=browser-code&state={}", q["state"]);
+            std::thread::spawn(move || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                write!(s, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+                let mut out = String::new();
+                let _ = s.read_to_string(&mut out);
+            });
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn authorize_round_trips_through_the_browser_and_loopback() {
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        Mock::given(path("/token"))
+            .and(body_string_contains("code=browser-code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "acc", "refresh_token": "ref", "expires_in": 3600, "scope": "scope.a"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let browser = CallbackBrowser {
+            opened: Mutex::new(Vec::new()),
+        };
+        let cfg = LoopbackConfig {
+            timeout: Duration::from_secs(10),
+            ..LoopbackConfig::default()
+        };
+        let t = authorize(&http_client(), &p, &client(), &browser, &cfg, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(t.access.expose(), "acc");
+        let opened = browser.opened.lock().unwrap();
+        assert_eq!(opened.len(), 1);
+        assert!(query(&opened[0])["redirect_uri"].starts_with("http://127.0.0.1:"));
+    }
+
+    #[tokio::test]
+    async fn authorize_refuses_a_non_https_authorization_endpoint() {
+        let p = Provider {
+            allow_insecure: false,
+            ..provider("http://auth.example")
+        };
+        let browser = CallbackBrowser {
+            opened: Mutex::new(Vec::new()),
+        };
+        let r = authorize(
+            &http_client(),
+            &p,
+            &client(),
+            &browser,
+            &LoopbackConfig::default(),
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(matches!(r, Err(AuthError::Invalid(_))), "{r:?}");
+        assert!(browser.opened.lock().unwrap().is_empty());
+    }
+}

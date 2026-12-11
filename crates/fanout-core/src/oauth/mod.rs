@@ -6,6 +6,7 @@ pub mod browser;
 pub mod dpop;
 pub mod http;
 pub mod loopback;
+pub mod oauth2;
 pub mod pkce;
 pub mod state;
 
