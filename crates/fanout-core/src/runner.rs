@@ -11,7 +11,7 @@ use crate::accounts::{self, AccountStatus};
 use crate::adapters::bluesky::api::{Api, Endpoints};
 use crate::adapters::bluesky::auth::fresh_session;
 use crate::adapters::bluesky::publish::{publish, Checkpoint, PollPolicy, PostInput, Progress};
-use crate::adapters::{registry, youtube, Phase, PublishError};
+use crate::adapters::{meta, registry, youtube, Phase, PublishError};
 use crate::db::Db;
 use crate::error::{CoreError, CoreResult};
 use crate::jobs::{self, JobStatus, Privacy};
@@ -28,6 +28,7 @@ pub struct RunnerCtx {
     pub endpoints: Endpoints,
     pub poll: PollPolicy,
     pub youtube: youtube::Endpoints,
+    pub meta: meta::Endpoints,
 }
 
 fn with_db<T>(ctx: &RunnerCtx, f: impl FnOnce(&Db) -> CoreResult<T>) -> CoreResult<T> {
@@ -303,6 +304,7 @@ mod tests {
                 max_wait: Duration::from_secs(2),
             },
             youtube: youtube::Endpoints::default(),
+            meta: meta::Endpoints::default(),
         };
         Setup {
             w,
@@ -471,6 +473,7 @@ mod tests {
                 title: title.map(str::to_owned),
                 privacy: Some(privacy),
                 made_for_kids: Some(false),
+                share_to_feed: None,
             }
         }
 
@@ -536,6 +539,7 @@ mod tests {
                 endpoints: Endpoints::default(),
                 poll: PollPolicy::default(),
                 youtube: youtube::Endpoints::local(&server.uri()),
+                meta: meta::Endpoints::default(),
             };
             Yt {
                 server,
@@ -643,6 +647,217 @@ mod tests {
                 .await;
             mount_upload(&y, "public").await;
             assert_eq!(run_job(&y.ctx, y.job).await.unwrap(), JobStatus::Published);
+        }
+    }
+
+    mod meta_jobs {
+        use super::*;
+        use crate::accounts::{self, AccountStatus};
+        use crate::adapters::meta::auth::{save as meta_save, Connected, InstagramAccount, Page};
+        use crate::adapters::meta::GRAPH_VERSION;
+        use crate::credentials::{self, NewClientCredential};
+        use crate::platform::PlatformId;
+        use crate::secrets::{SecretKey, SecretString};
+        use wiremock::matchers::method;
+        use wiremock::MockServer;
+
+        struct Mt {
+            server: MockServer,
+            ctx: RunnerCtx,
+            ig_job: Uuid,
+            fb_job: Uuid,
+            ig_account: Uuid,
+            _dir: tempfile::TempDir,
+        }
+
+        async fn mt(share_to_feed: Option<bool>) -> Mt {
+            let server = MockServer::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("clip.mp4");
+            std::fs::write(&file, vec![1u8; 256]).unwrap();
+            let mut db = Db::open_in_memory().unwrap();
+            let secrets = Arc::new(MemorySecretStore::new());
+            let credential = credentials::create(
+                &mut db,
+                secrets.as_ref(),
+                NewClientCredential {
+                    platform: PlatformId::FacebookPage,
+                    client_id: "123".into(),
+                    client_secret: Some(SecretString::new("ms")),
+                    redirect_mode: None,
+                    redirect_port: Some(53682),
+                    instance_url: None,
+                },
+            )
+            .unwrap()
+            .id;
+            let saved = meta_save(
+                &mut db,
+                secrets.as_ref(),
+                &Connected {
+                    credential_id: credential,
+                    user_token: SecretString::new("long-user"),
+                    user_expires_at: None,
+                    pages: vec![Page {
+                        id: "P1".into(),
+                        name: "My Page".into(),
+                        token: SecretString::new("page-1"),
+                        instagram: Some(InstagramAccount {
+                            id: "IG1".into(),
+                            username: "me.reels".into(),
+                        }),
+                    }],
+                },
+            )
+            .unwrap();
+            let id_of = |p: PlatformId| saved.iter().find(|a| a.platform == p).unwrap().id;
+            let (page, ig) = (id_of(PlatformId::FacebookPage), id_of(PlatformId::Instagram));
+            let media = MediaInfo {
+                size_bytes: 256,
+                duration_ms: Some(20_000),
+                container: "mp4".into(),
+                video: Some(VideoStream {
+                    codec: "h264".into(),
+                    width: 1080,
+                    height: 1920,
+                    rotation: 0,
+                    fps: Some(30.0),
+                }),
+                audio: None,
+            };
+            let video = videos::insert(&db, &file, &media).unwrap().id;
+            let meta = ResolvedMetadata {
+                text: "Hello #reels".into(),
+                share_to_feed,
+                ..Default::default()
+            };
+            let created = jobs::create_now(&mut db, video, &[(ig, meta.clone()), (page, meta)]).unwrap();
+            let job_for = |a: Uuid| created.iter().find(|j| j.account_id == a).unwrap().id;
+            let ctx = RunnerCtx {
+                db: Arc::new(Mutex::new(db)),
+                secrets,
+                http: client(),
+                nonces: Arc::new(NonceStore::default()),
+                endpoints: Endpoints::default(),
+                poll: PollPolicy {
+                    interval: Duration::from_millis(1),
+                    max_wait: Duration::from_secs(2),
+                },
+                youtube: youtube::Endpoints::default(),
+                meta: meta::Endpoints::local(&server.uri()),
+            };
+            Mt {
+                server,
+                ctx,
+                ig_job: job_for(ig),
+                fb_job: job_for(page),
+                ig_account: ig,
+                _dir: dir,
+            }
+        }
+
+        async fn mount_instagram(m: &Mt, share: &str) {
+            Mock::given(method("POST"))
+                .and(path("/graph/IG1/media"))
+                .and(body_string_contains(format!("share_to_feed={share}").as_str()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "C1"})))
+                .expect(1)
+                .mount(&m.server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path(format!("/rupload/ig-api-upload/{GRAPH_VERSION}/C1")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"success": true})))
+                .mount(&m.server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/graph/C1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status_code": "FINISHED"})))
+                .mount(&m.server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/graph/IG1/media_publish"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "M1"})))
+                .mount(&m.server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/graph/M1"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"permalink": "https://www.instagram.com/reel/abc/"})),
+                )
+                .mount(&m.server)
+                .await;
+        }
+
+        #[tokio::test]
+        async fn an_instagram_job_publishes_a_reel_with_its_permalink() {
+            let m = mt(None).await;
+            mount_instagram(&m, "true").await;
+            assert_eq!(run_job(&m.ctx, m.ig_job).await.unwrap(), JobStatus::Published);
+            let job = jobs::get(&m.ctx.db.lock().unwrap(), m.ig_job).unwrap();
+            assert_eq!(job.remote_id.as_deref(), Some("M1"));
+            assert_eq!(job.remote_url.as_deref(), Some("https://www.instagram.com/reel/abc/"));
+        }
+
+        #[tokio::test]
+        async fn share_to_feed_can_be_turned_off() {
+            let m = mt(Some(false)).await;
+            mount_instagram(&m, "false").await;
+            assert_eq!(run_job(&m.ctx, m.ig_job).await.unwrap(), JobStatus::Published);
+        }
+
+        #[tokio::test]
+        async fn a_facebook_job_posts_a_vertical_clip_as_a_page_reel() {
+            let m = mt(None).await;
+            Mock::given(method("POST"))
+                .and(path("/graph/P1/video_reels"))
+                .and(body_string_contains("upload_phase=start"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"video_id": "V1"})))
+                .mount(&m.server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path(format!("/rupload/video-upload/{GRAPH_VERSION}/V1")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"success": true})))
+                .mount(&m.server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/graph/P1/video_reels"))
+                .and(body_string_contains("upload_phase=finish"))
+                .and(body_string_contains("description=Hello+%23reels"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"success": true})))
+                .expect(1)
+                .mount(&m.server)
+                .await;
+            assert_eq!(run_job(&m.ctx, m.fb_job).await.unwrap(), JobStatus::Published);
+            let job = jobs::get(&m.ctx.db.lock().unwrap(), m.fb_job).unwrap();
+            assert_eq!(job.remote_url.as_deref(), Some("https://www.facebook.com/reel/V1"));
+        }
+
+        #[tokio::test]
+        async fn a_missing_page_token_asks_to_reconnect_without_network() {
+            let m = mt(None).await;
+            m.ctx.secrets.delete(&SecretKey::AccessToken(m.ig_account)).unwrap();
+            assert_eq!(run_job(&m.ctx, m.ig_job).await.unwrap(), JobStatus::NeedsReauth);
+            let db = m.ctx.db.lock().unwrap();
+            assert_eq!(
+                accounts::get(&db, m.ig_account).unwrap().status,
+                AccountStatus::NeedsReauth
+            );
+            drop(db);
+            assert!(m.server.received_requests().await.unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_expired_page_token_parks_the_account() {
+            let m = mt(None).await;
+            Mock::given(method("POST"))
+                .and(path("/graph/P1/video_reels"))
+                .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+                    "message": "Error validating access token", "type": "OAuthException", "code": 190
+                }})))
+                .mount(&m.server)
+                .await;
+            assert_eq!(run_job(&m.ctx, m.fb_job).await.unwrap(), JobStatus::NeedsReauth);
         }
     }
 }

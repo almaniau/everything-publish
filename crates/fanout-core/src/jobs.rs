@@ -104,7 +104,7 @@ impl Privacy {
 /// ignored by its adapter; new fields default so older rows still parse.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedMetadata {
-    /// Post text (Bluesky) or video description (YouTube).
+    /// Post text (Bluesky), video description (YouTube, Facebook), or caption (Instagram).
     pub text: String,
     pub alt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +113,9 @@ pub struct ResolvedMetadata {
     pub privacy: Option<Privacy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_for_kids: Option<bool>,
+    /// Instagram: also show the Reel in the profile feed (default yes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_to_feed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

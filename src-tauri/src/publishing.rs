@@ -210,6 +210,7 @@ pub fn publish_now(state: &AppState, input: PublishInput) -> ApiResult<Vec<Job>>
         title: trimmed(input.title),
         privacy: input.privacy,
         made_for_kids: input.made_for_kids,
+        share_to_feed: None,
     };
     let media = video.media_info();
     let issues: Vec<String> = platforms
@@ -268,6 +269,7 @@ pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {
         endpoints: state.bluesky.clone(),
         poll: state.poll,
         youtube: state.youtube.clone(),
+        meta: fanout_core::adapters::meta::Endpoints::default(),
     })
 }
 
