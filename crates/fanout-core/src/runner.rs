@@ -1,5 +1,5 @@
 //! Runs one publish job end to end: claim, validate, fresh session, checkpointed publish,
-//! and result bookkeeping. Phase 2 supports Bluesky only.
+//! and result bookkeeping. Dispatches on the job's platform (Bluesky, YouTube).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -10,13 +10,13 @@ use uuid::Uuid;
 use crate::accounts::{self, AccountStatus};
 use crate::adapters::bluesky::api::{Api, Endpoints};
 use crate::adapters::bluesky::auth::fresh_session;
-use crate::adapters::bluesky::post;
 use crate::adapters::bluesky::publish::{publish, Checkpoint, PollPolicy, PostInput, Progress};
-use crate::adapters::{youtube, Phase, PublishError};
+use crate::adapters::{registry, youtube, Phase, PublishError};
 use crate::db::Db;
 use crate::error::{CoreError, CoreResult};
-use crate::jobs::{self, JobStatus};
+use crate::jobs::{self, JobStatus, Privacy};
 use crate::oauth::dpop::NonceStore;
+use crate::platform::PlatformId;
 use crate::secrets::SecretStore;
 use crate::videos;
 
@@ -58,9 +58,13 @@ pub async fn run_job(ctx: &RunnerCtx, job_id: Uuid) -> CoreResult<JobStatus> {
     })?;
     let outcome = attempt(ctx, &job, &video).await;
     with_db(ctx, |db| match outcome {
-        Ok((uri, url)) => {
-            jobs::mark_published(db, job_id, &uri, &url)?;
+        Ok(Outcome::Published { id, url }) => {
+            jobs::mark_published(db, job_id, &id, &url)?;
             Ok(JobStatus::Published)
+        }
+        Ok(Outcome::Limited { id, url, code, message }) => {
+            jobs::mark_limited(db, job_id, &id, &url, code, &message)?;
+            Ok(JobStatus::Limited)
         }
         Err(e) => {
             if e == PublishError::NeedsReauth {
@@ -72,17 +76,41 @@ pub async fn run_job(ctx: &RunnerCtx, job_id: Uuid) -> CoreResult<JobStatus> {
     })
 }
 
-async fn attempt(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<(String, String), PublishError> {
-    if job.platform != "bluesky" {
-        return Err(PublishError::Validation(format!(
-            "Publishing to {} is not available yet.",
-            job.platform
-        )));
-    }
-    let issues = post::validate(&job.metadata.text, job.metadata.alt.as_deref(), &video.media_info());
+/// How a job ended when the platform accepted the post.
+enum Outcome {
+    Published {
+        id: String,
+        url: String,
+    },
+    /// Posted, with a restriction the platform imposed (shown to the user).
+    Limited {
+        id: String,
+        url: String,
+        code: &'static str,
+        message: String,
+    },
+}
+
+async fn attempt(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<Outcome, PublishError> {
+    let platform = job
+        .platform
+        .parse::<PlatformId>()
+        .map_err(|_| PublishError::Validation(format!("Unknown platform {}.", job.platform)))?;
+    let issues = registry::validate(platform, &job.metadata, &video.media_info());
     if !issues.is_empty() {
         return Err(PublishError::Validation(issues.join(" ")));
     }
+    match platform {
+        PlatformId::Bluesky => attempt_bluesky(ctx, job, video).await,
+        PlatformId::Youtube => attempt_youtube(ctx, job, video).await,
+        other => Err(PublishError::Validation(format!(
+            "Publishing to {} is not available yet.",
+            other.as_str()
+        ))),
+    }
+}
+
+async fn attempt_bluesky(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<Outcome, PublishError> {
     let input = PostInput {
         text: job.metadata.text.clone(),
         alt: job.metadata.alt.clone(),
@@ -110,7 +138,53 @@ async fn attempt(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Res
         }
         other => other?,
     };
-    Ok((published.uri, published.url))
+    Ok(Outcome::Published {
+        id: published.uri,
+        url: published.url,
+    })
+}
+
+async fn attempt_youtube(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<Outcome, PublishError> {
+    let body = youtube::metadata::upload_body(&job.metadata);
+    let path = PathBuf::from(&video.source_path);
+    let input = youtube::upload::UploadInput {
+        path: &path,
+        body: &body,
+        chunk_bytes: youtube::upload::CHUNK_BYTES,
+    };
+    let mut sink = DbProgress {
+        db: ctx.db.clone(),
+        job_id: job.id,
+    };
+    let secrets = ctx.secrets.as_ref();
+    let fresh = |force| youtube::auth::fresh_access(&ctx.http, &ctx.youtube, &ctx.db, secrets, job.account_id, force);
+    let checkpoint = || -> youtube::upload::Checkpoint {
+        with_db(ctx, |db| jobs::get(db, job.id))
+            .ok()
+            .and_then(|j| serde_json::from_str(&j.checkpoint_json).ok())
+            .unwrap_or_default()
+    };
+
+    let access = fresh(false).await?;
+    let first = youtube::upload::publish(&ctx.http, &ctx.youtube, &access, &input, checkpoint(), &mut sink).await;
+    let up = match first {
+        Err(PublishError::NeedsReauth) => {
+            let access = fresh(true).await?;
+            youtube::upload::publish(&ctx.http, &ctx.youtube, &access, &input, checkpoint(), &mut sink).await?
+        }
+        other => other?,
+    };
+    let url = youtube::video_url(&up.video_id, youtube::metadata::is_short(&video.media_info()));
+    let requested = job.metadata.privacy.unwrap_or(Privacy::Private);
+    if up.privacy == "private" && requested != Privacy::Private {
+        return Ok(Outcome::Limited {
+            id: up.video_id,
+            url,
+            code: "private_only",
+            message: "YouTube kept this video private. Google locks uploads from unverified Google Cloud projects to private; change it in YouTube Studio, or see the setup guide.".into(),
+        });
+    }
+    Ok(Outcome::Published { id: up.video_id, url })
 }
 
 /// Persists checkpoints and progress to SQLite.
@@ -119,18 +193,38 @@ struct DbProgress {
     job_id: Uuid,
 }
 
-impl Progress for DbProgress {
-    fn checkpoint(&mut self, phase: Phase, cp: &Checkpoint) -> Result<(), PublishError> {
+impl DbProgress {
+    fn save(&mut self, phase: Phase, cp: &impl serde::Serialize) -> Result<(), PublishError> {
         let fail = |e: String| PublishError::Transient(format!("could not save progress: {e}"));
         let json = serde_json::to_string(cp).map_err(|e| fail(e.to_string()))?;
         let db = self.db.lock().map_err(|_| fail("database unavailable".into()))?;
         jobs::save_checkpoint(&db, self.job_id, phase, &json).map_err(|e| fail(e.to_string()))
     }
 
-    fn progress(&mut self, pct: u8) {
+    fn set_pct(&mut self, pct: u8) {
         if let Ok(db) = self.db.lock() {
             let _ = jobs::set_progress(&db, self.job_id, pct);
         }
+    }
+}
+
+impl youtube::upload::Progress for DbProgress {
+    fn checkpoint(&mut self, phase: Phase, cp: &youtube::upload::Checkpoint) -> Result<(), PublishError> {
+        self.save(phase, cp)
+    }
+
+    fn progress(&mut self, pct: u8) {
+        self.set_pct(pct);
+    }
+}
+
+impl Progress for DbProgress {
+    fn checkpoint(&mut self, phase: Phase, cp: &Checkpoint) -> Result<(), PublishError> {
+        self.save(phase, cp)
+    }
+
+    fn progress(&mut self, pct: u8) {
+        self.set_pct(pct);
     }
 }
 

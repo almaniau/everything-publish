@@ -29,7 +29,7 @@ pub struct Checkpoint {
     pub privacy: Option<String>,
 }
 
-pub trait Progress {
+pub trait Progress: Send {
     fn checkpoint(&mut self, phase: Phase, cp: &Checkpoint) -> Result<(), PublishError>;
     fn progress(&mut self, pct: u8);
 }

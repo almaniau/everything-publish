@@ -357,8 +357,16 @@ pub fn mark_published(db: &Db, id: Uuid, remote_id: &str, remote_url: &str) -> C
 /// The post went out, but the platform applied a restriction (for example YouTube kept it
 /// private). `code` names the restriction; `message` tells the user what to do.
 pub fn mark_limited(db: &Db, id: Uuid, remote_id: &str, remote_url: &str, code: &str, message: &str) -> CoreResult<()> {
-    let _ = (db, id, remote_id, remote_url, code, message);
-    todo!("mark_limited")
+    let now = now_rfc3339();
+    transition(
+        db,
+        id,
+        JobStatus::Limited,
+        "UPDATE publish_job SET status = ?2, remote_id = ?3, remote_url = ?4, published_at = ?5, updated_at = ?5,
+         progress_pct = 100, error_code = ?6, error_message = ?7 WHERE id = ?1",
+        Some(code),
+        &[&remote_id, &remote_url, &now, &code, &message],
+    )
 }
 
 /// Record a failure. `NeedsReauth` parks the job; everything else fails it (automatic
