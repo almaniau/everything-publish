@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { blueskyAccount, job, video, youtubeAccount, ytCredential } from '../test/fixtures';
+import {
+  blueskyAccount,
+  instagramAccount,
+  job,
+  metaCredential,
+  pageAccount,
+  video,
+  youtubeAccount,
+  ytCredential,
+} from '../test/fixtures';
 
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
@@ -35,6 +44,14 @@ describe('publishing ipc', () => {
     expect(invoke).toHaveBeenCalledWith('connect_youtube', { credentialId: ytCredential.id });
   });
 
+  it('connects Meta and returns every Page and Instagram account it saved', async () => {
+    invoke.mockResolvedValue([pageAccount, instagramAccount]);
+    await expect(api.connectMeta(metaCredential.id)).resolves.toEqual([pageAccount, instagramAccount]);
+    expect(invoke).toHaveBeenCalledWith('connect_meta', { credentialId: metaCredential.id });
+    invoke.mockResolvedValue([{ ...pageAccount, page_token: 'leak' }]);
+    await expect(api.connectMeta(metaCredential.id)).rejects.toMatchObject({ code: 'internal' });
+  });
+
   it('chooses and lists videos', async () => {
     invoke.mockResolvedValue(null);
     await expect(api.chooseVideo()).resolves.toBeNull();
@@ -53,6 +70,7 @@ describe('publishing ipc', () => {
       title: 'My short',
       privacy: 'unlisted' as const,
       made_for_kids: false,
+      share_to_feed: null,
     };
     invoke.mockResolvedValue([job]);
     await expect(api.publishNow(input)).resolves.toEqual([job]);

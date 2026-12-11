@@ -1,7 +1,15 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { blueskyAccount, job, landscape, video, youtubeAccount } from '../test/fixtures';
+import {
+  blueskyAccount,
+  instagramAccount,
+  job,
+  landscape,
+  pageAccount,
+  video,
+  youtubeAccount,
+} from '../test/fixtures';
 
 const api = {
   listAccounts: vi.fn(),
@@ -80,6 +88,7 @@ describe('ComposePage', () => {
       title: null,
       privacy: null,
       made_for_kids: null,
+      share_to_feed: null,
     });
     await waitFor(() => expect(onPublished).toHaveBeenCalled());
   });
@@ -158,6 +167,7 @@ describe('ComposePage', () => {
       title: 'My short',
       privacy: 'unlisted',
       made_for_kids: false,
+      share_to_feed: null,
     });
   });
 
@@ -199,5 +209,65 @@ describe('ComposePage', () => {
     await user.click(screen.getByLabelText(/description/i));
     await user.paste('x'.repeat(301));
     expect(screen.getByRole('button', { name: /publish now/i })).toBeEnabled();
+  });
+
+  it('shares Instagram reels to the feed unless turned off', async () => {
+    api.listAccounts.mockResolvedValue([instagramAccount]);
+    api.publishNow.mockResolvedValue([job]);
+    const user = userEvent.setup();
+    render(<ComposePage onPublished={vi.fn()} />);
+    await user.selectOptions(await screen.findByLabelText(/^video$/i), video.id);
+    expect(screen.queryByRole('checkbox', { name: /share to feed/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /@me.reels/ }));
+    const share = screen.getByRole('checkbox', { name: /share to feed/i });
+    expect(share).toBeChecked();
+    await user.click(share);
+    await user.type(screen.getByLabelText(/caption/i), 'New reel #fanout');
+    await user.click(screen.getByRole('button', { name: /publish now/i }));
+    expect(api.publishNow).toHaveBeenCalledWith({
+      video_id: video.id,
+      account_ids: [instagramAccount.id],
+      text: 'New reel #fanout',
+      alt: null,
+      title: null,
+      privacy: null,
+      made_for_kids: null,
+      share_to_feed: false,
+    });
+  });
+
+  it('enforces Instagram caption and hashtag limits', async () => {
+    api.listAccounts.mockResolvedValue([instagramAccount]);
+    const user = userEvent.setup();
+    render(<ComposePage onPublished={vi.fn()} />);
+    await user.selectOptions(await screen.findByLabelText(/^video$/i), video.id);
+    await user.click(screen.getByRole('checkbox', { name: /@me.reels/ }));
+    const caption = screen.getByLabelText(/caption/i);
+    const publish = screen.getByRole('button', { name: /publish now/i });
+    await user.click(caption);
+    await user.paste(Array.from({ length: 31 }, (_, i) => `#t${i}`).join(' '));
+    expect(screen.getByText('31 / 30 hashtags')).toHaveClass('over');
+    expect(publish).toBeDisabled();
+    await user.clear(caption);
+    await user.paste('x'.repeat(2201));
+    expect(screen.getByText('2201 / 2200')).toHaveClass('over');
+    expect(publish).toBeDisabled();
+    await user.clear(caption);
+    await user.paste('x'.repeat(2200));
+    expect(publish).toBeEnabled();
+  });
+
+  it('names Facebook Pages without an @ and explains Reel versus Page video', async () => {
+    api.listAccounts.mockResolvedValue([pageAccount]);
+    api.listVideos.mockResolvedValue([video, landscape]);
+    const user = userEvent.setup();
+    render(<ComposePage onPublished={vi.fn()} />);
+    await user.selectOptions(await screen.findByLabelText(/^video$/i), video.id);
+    const box = screen.getByRole('checkbox', { name: /my page/i });
+    expect(box.closest('label')).not.toHaveTextContent('@My Page');
+    await user.click(box);
+    expect(screen.getByText(/will be a facebook reel/i)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText(/^video$/i), landscape.id);
+    expect(screen.getByText(/facebook page video/i)).toBeInTheDocument();
   });
 });

@@ -1,13 +1,22 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { blueskyAccount, catalog, youtubeAccount, ytCredential } from '../test/fixtures';
+import {
+  blueskyAccount,
+  catalog,
+  instagramAccount,
+  metaCredential,
+  pageAccount,
+  youtubeAccount,
+  ytCredential,
+} from '../test/fixtures';
 
 const api = {
   keychainStatus: vi.fn(),
   listAccounts: vi.fn(),
   connectBluesky: vi.fn(),
   connectYoutube: vi.fn(),
+  connectMeta: vi.fn(),
   platformCatalog: vi.fn(),
   listCredentials: vi.fn(),
   cancelConnect: vi.fn(),
@@ -146,5 +155,37 @@ describe('AccountsPage', () => {
     expect(linkedin).toHaveTextContent(/coming soon/i);
     const x = screen.getByRole('heading', { name: 'X' }).closest('article');
     expect(x).toHaveTextContent(/assisted manual/i);
+  });
+
+  it('connects every Facebook Page and linked Instagram account with one Meta sign-in', async () => {
+    api.listCredentials.mockResolvedValue([ytCredential, metaCredential]);
+    api.connectMeta.mockResolvedValue([pageAccount, instagramAccount]);
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: /connect meta/i }));
+    expect(api.connectMeta).toHaveBeenCalledWith(metaCredential.id);
+    const page = (await screen.findByText('My Page', { selector: 'strong' })).closest('li');
+    expect(page).toHaveTextContent('Facebook Page');
+    expect(page).not.toHaveTextContent('@My Page');
+    expect(screen.getByText('@me.reels').closest('li')).toHaveTextContent('Instagram Reels');
+  });
+
+  it('sends Meta setup to Settings with the redirect URL to register', async () => {
+    const onOpenSettings = vi.fn();
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={onOpenSettings} />);
+    const card = (await screen.findByRole('heading', { name: 'Facebook Page' })).closest('article');
+    expect(card).toHaveTextContent(/add your meta app/i);
+    expect(card).toHaveTextContent('http://localhost:53682/callback');
+    expect(screen.queryByRole('button', { name: /connect meta/i })).not.toBeInTheDocument();
+    await user.click(within(card as HTMLElement).getByRole('button', { name: /open settings/i }));
+    expect(onOpenSettings).toHaveBeenCalled();
+  });
+
+  it('explains that Instagram connects through its Facebook Page', async () => {
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    const card = (await screen.findByRole('heading', { name: 'Instagram Reels' })).closest('article');
+    expect(card).toHaveTextContent(/connects through the facebook page/i);
+    expect(card).not.toHaveTextContent(/coming soon/i);
   });
 });
