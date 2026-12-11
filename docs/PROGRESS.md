@@ -1,8 +1,9 @@
 # Progress and handoff
 
-Last updated: 2026-12-10, end of Phase 2 (branch `phase-2-bluesky`, not yet merged).
-Everything needed to continue is in this file, `docs/PLAN.md`, `CLAUDE.md`, and
-`docs/tdd/phase-2-bluesky.tdd.md`.
+Last updated: 2026-12-11, end of Phase 2W (Windows build and installer, branch
+`phase-2w-windows` on top of `phase-2-bluesky`; neither merged).
+Everything needed to continue is in this file, `docs/PLAN.md`, `CLAUDE.md`,
+`docs/tdd/phase-2-bluesky.tdd.md`, and `docs/tdd/phase-2w-windows.tdd.md`.
 
 ## Decisions in force
 
@@ -10,6 +11,9 @@ Everything needed to continue is in this file, `docs/PLAN.md`, `CLAUDE.md`, and
   Assisted Manual only; Bluesky uses OAuth with app password as opt-in; TikTok
   defaults to inbox drafts; Instagram assumed Business/Creator linked to a Page.
 - Shell: Tauri 2 + Rust core + React/TS. Core crate has no Tauri dependency.
+- 2026-12-11: the user dropped an iPhone version and chose **Windows-first**: the Windows
+  installer is the release target; macOS and Linux code and CI stay, packaging for them waits
+  for Phase 10. Testing is by downloading the unsigned installer artifact from GitHub Actions.
 - Phase 0 live verification is **not done**: it needs the user's developer
   accounts (checklist: `docs/verification-2026-12.md`). Platform facts in
   `catalog.rs` are the 2026-12-10 research values.
@@ -26,6 +30,7 @@ Everything needed to continue is in this file, `docs/PLAN.md`, `CLAUDE.md`, and
 | Phase 2 core | `oauth/{pkce,state,loopback,browser,dpop,http,atproto}`, `media/{locate,probe}`, `adapters/bluesky/{post,api,publish,auth}`, `videos`, `jobs`, `runner`, migration 0002 (`auth_meta_json`) |
 | Phase 2 app | `publishing.rs` (testable command logic), 10 new commands, opener and dialog plugins (Rust-side only), job resume on launch |
 | Phase 2 UI | Compose (grapheme counter), Dashboard (polling, retry, open post), Accounts (connect, cancel, disconnect), nav |
+| Phase 2W (Windows) | `media::process::quiet_command` (CREATE_NO_WINDOW), `dunce` paths, bundled-FFmpeg folder = exe folder, keychain stores raw UTF-8 bytes (Windows UTF-16 bug fixed), pinned FFmpeg 9.1 GPL sidecars (`scripts/fetch-ffmpeg-windows.sh`), `tauri.windows.conf.json` (NSIS, per user), `windows-installer.yml` with installed-app smoke test, GPL `LICENSE`, `docs/INSTALL-windows.md`. CI green on windows-2022, ubuntu-24.04, macos-latest. Installer 61 MB. Evidence: `docs/tdd/phase-2w-windows.tdd.md` |
 | Phase 2 checks | 237 Rust tests, 95.19% lines; 63 UI tests, 99.27% lines / 91.12% branches; smoke launch OK. Evidence: `docs/tdd/phase-2-bluesky.tdd.md` |
 
 ## Environment notes (non-obvious)
@@ -39,6 +44,10 @@ Everything needed to continue is in this file, `docs/PLAN.md`, `CLAUDE.md`, and
 - atproto OAuth is hand-written (`atrium-oauth` rejected: pre-1.0, native-tls, store adapters). `reqwest` 0.12 + rustls; 0.13 defaults to aws-lc-rs.
 - p256 0.14 / ecdsa 0.17 API: `to_sec1_point(false)`, `SigningKey::from_slice`.
 - Async Tauri commands must not hold a `MutexGuard` across `.await`; bind guards in blocks.
+- Windows builds need `scripts/fetch-ffmpeg-windows.sh` first: tauri-build fails if the `externalBin` sidecars are missing. Linux/macOS builds ignore `tauri.windows.conf.json`.
+- keyring's Windows store widens `set_password` to UTF-16 (halving the 2,560-byte blob); `KeychainSecretStore` uses `set_secret`/`get_secret` with UTF-8 bytes.
+- GitHub retired the `macos-14` image; CI uses `macos-latest`. Windows `taiki-e/install-action` logs a "bash startup failure" warning but retries successfully.
+- Fetching GitHub release metadata via the API is blocked from this container for unattached repos; release downloads (github.com -> release-assets) work.
 
 ## Not done / open
 
@@ -48,7 +57,9 @@ Everything needed to continue is in this file, `docs/PLAN.md`, `CLAUDE.md`, and
 - `cargo deny check licenses bans`: passes locally (only duplicate-version warnings from Tauri transitive deps). Advisories check runs in CI.
 - UI E2E (tauri-driver) not set up yet; planned with the stub platform in Phase 3.
 
-## Next: Phase 3
+## Next
 
-PLAN.md "Phase 3: Adapter abstraction, Mastodon, stub platform, E2E harness" (tauri-driver).
-Before that, a live Bluesky end-to-end run with the user's account.
+1. The user installs `Fanout_0.1.0_x64-setup.exe` from the latest green **windows-installer**
+   run on `phase-2w-windows` (steps: `docs/INSTALL-windows.md`) and does the live Bluesky run.
+2. Then PLAN.md "Phase 3: Adapter abstraction, Mastodon, stub platform, E2E harness"
+   (tauri-driver UI E2E on Windows CI).
