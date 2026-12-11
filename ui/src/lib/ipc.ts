@@ -159,11 +159,21 @@ export const JobSchema = z.strictObject({
 });
 export type Job = z.infer<typeof JobSchema>;
 
+export const PRIVACY_OPTIONS = ['public', 'unlisted', 'private'] as const;
+export type Privacy = (typeof PRIVACY_OPTIONS)[number];
+
+/** Platforms Fanout can publish to today (mirrors `adapters::registry::can_publish`). */
+export const PUBLISHABLE: readonly PlatformId[] = ['bluesky', 'youtube'];
+
 export interface PublishInput {
   video_id: string;
   account_ids: string[];
   text: string;
   alt: string | null;
+  /** YouTube only. */
+  title: string | null;
+  privacy: Privacy | null;
+  made_for_kids: boolean | null;
 }
 
 export interface CredentialInput {
@@ -206,6 +216,7 @@ export const api = {
   },
   listAccounts: () => call('list_accounts', z.array(ConnectedAccountSchema)),
   connectBluesky: (handle: string) => call('connect_bluesky', ConnectedAccountSchema, { handle }),
+  connectYoutube: (credentialId: string) => call('connect_youtube', ConnectedAccountSchema, { credentialId }),
   cancelConnect: async (): Promise<void> => {
     await call('cancel_connect', z.null());
   },

@@ -30,7 +30,7 @@ export function App() {
       <main>
         {page === 'Compose' && <ComposePage onPublished={() => setPage('Dashboard')} />}
         {page === 'Dashboard' && <DashboardPage />}
-        {page === 'Accounts' && <AccountsPage />}
+        {page === 'Accounts' && <AccountsPage onOpenSettings={() => setPage('Settings')} />}
         {page === 'Settings' && <SettingsPage />}
       </main>
     </div>

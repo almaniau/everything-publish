@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { errorMessage } from '../lib/errors';
 import { api, type Job } from '../lib/ipc';
+import { formatHandle } from '../lib/text';
 
 const STATUS_LABEL: Record<Job['status'], string> = {
   scheduled: 'Scheduled',
@@ -16,7 +17,7 @@ const STATUS_LABEL: Record<Job['status'], string> = {
 const PHASE_LABEL: Record<NonNullable<Job['phase']>, string> = {
   transcoding: 'Converting',
   uploading: 'Uploading',
-  remote_processing: 'Bluesky is processing',
+  remote_processing: 'Processing',
   publishing: 'Posting',
 };
 
@@ -80,14 +81,16 @@ export function DashboardPage({ pollMs = 2000 }: { pollMs?: number }) {
               {jobs.map((j) => (
                 <tr key={j.id}>
                   <td>{j.video_title}</td>
-                  <td>@{j.account_handle}</td>
+                  <td>{formatHandle(j.account_handle)}</td>
                   <td>
                     {STATUS_LABEL[j.status]}
                     {j.status === 'processing' && j.phase && <span className="hint"> · {PHASE_LABEL[j.phase]}</span>}
                     {j.status === 'processing' && j.progress_pct !== null && (
                       <progress max={100} value={j.progress_pct} aria-label="Progress" />
                     )}
-                    {j.error_message && <span className="error-text">{j.error_message}</span>}
+                    {j.error_message && (
+                      <span className={j.status === 'limited' ? 'hint block' : 'error-text'}>{j.error_message}</span>
+                    )}
                   </td>
                   <td>
                     {(j.status === 'failed' || j.status === 'needs_reauth') && (

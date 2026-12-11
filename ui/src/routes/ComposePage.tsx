@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { errorMessage } from '../lib/errors';
-import { api, type ConnectedAccount, type Video } from '../lib/ipc';
-import { BLUESKY_MAX_GRAPHEMES, graphemeCount } from '../lib/text';
+import { api, PRIVACY_OPTIONS, PUBLISHABLE, type ConnectedAccount, type Privacy, type Video } from '../lib/ipc';
+import { BLUESKY_MAX_GRAPHEMES, YOUTUBE_MAX_TITLE, formatHandle, graphemeCount, shortsNote } from '../lib/text';
 
 function describe(v: Video): string {
   const parts: string[] = [];
@@ -10,6 +10,12 @@ function describe(v: Video): string {
   return parts.join(', ');
 }
 
+const PRIVACY_LABEL: Record<Privacy, string> = {
+  public: 'Public',
+  unlisted: 'Unlisted (anyone with the link)',
+  private: 'Private (only you)',
+};
+
 export function ComposePage({ onPublished }: { onPublished: () => void }) {
   const [videos, setVideos] = useState<Video[]>([]);
   const [accounts, setAccounts] = useState<ConnectedAccount[] | null>(null);
@@ -17,6 +23,9 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [text, setText] = useState('');
   const [alt, setAlt] = useState('');
+  const [title, setTitle] = useState('');
+  const [privacy, setPrivacy] = useState<Privacy | ''>('');
+  const [madeForKids, setMadeForKids] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,7 +35,7 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
       .then(([v, a]) => {
         if (cancelled) return;
         setVideos(v);
-        setAccounts(a.filter((x) => x.platform === 'bluesky' && x.status === 'active'));
+        setAccounts(a.filter((x) => PUBLISHABLE.includes(x.platform) && x.status === 'active'));
       })
       .catch((e: unknown) => {
         if (!cancelled) setError(errorMessage(e));
@@ -51,17 +60,34 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
   const toggle = (id: string) =>
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
+  const targets = (accounts ?? []).filter((a) => selected.includes(a.id));
+  const toBluesky = targets.some((a) => a.platform === 'bluesky');
+  const toYoutube = targets.some((a) => a.platform === 'youtube');
+  const hasBluesky = (accounts ?? []).some((a) => a.platform === 'bluesky');
+
   const count = graphemeCount(text);
   const over = count > BLUESKY_MAX_GRAPHEMES;
-  const canPublish = videoId !== '' && selected.length > 0 && !over && !busy;
+  const titleCount = Array.from(title.trim()).length; // code points, as the core counts them
+  const titleOver = titleCount > YOUTUBE_MAX_TITLE;
+  const youtubeReady = !toYoutube || (title.trim() !== '' && !titleOver && privacy !== '' && madeForKids !== null);
+  const canPublish = videoId !== '' && selected.length > 0 && !(toBluesky && over) && youtubeReady && !busy;
   const current = videos.find((v) => v.id === videoId);
+  const shorts = current ? shortsNote(current) : null;
 
   const publish = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setBusy(true);
     try {
-      await api.publishNow({ video_id: videoId, account_ids: selected, text, alt: alt.trim() || null });
+      await api.publishNow({
+        video_id: videoId,
+        account_ids: selected,
+        text,
+        alt: alt.trim() || null,
+        title: toYoutube ? title.trim() : null,
+        privacy: toYoutube && privacy !== '' ? privacy : null,
+        made_for_kids: toYoutube ? madeForKids : null,
+      });
       onPublished();
     } catch (err) {
       setError(errorMessage(err));
@@ -97,32 +123,80 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
         </div>
         {current && <p className="hint">{describe(current)}</p>}
       </section>
+      <section aria-labelledby="targets-heading">
+        <h2 id="targets-heading">Publish to</h2>
+        {accounts !== null && accounts.length === 0 ? (
+          <p className="hint">Connect an account on the Accounts page first.</p>
+        ) : (
+          (accounts ?? []).map((a) => (
+            <label key={a.id} className="check">
+              <input type="checkbox" checked={selected.includes(a.id)} onChange={() => toggle(a.id)} />
+              {formatHandle(a.handle)}
+            </label>
+          ))
+        )}
+      </section>
       <section aria-labelledby="post-heading">
         <h2 id="post-heading">Post</h2>
         <label>
-          Post text
+          {toYoutube && !toBluesky ? 'Description' : 'Post text (also the YouTube description)'}
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} />
         </label>
-        <p className={over ? 'counter over' : 'counter'}>
-          {count} / {BLUESKY_MAX_GRAPHEMES}
-        </p>
+        {hasBluesky && (
+          <p className={over ? 'counter over' : 'counter'}>
+            {count} / {BLUESKY_MAX_GRAPHEMES}
+          </p>
+        )}
         <label>
           Alt text (describes the video for screen readers)
           <textarea value={alt} onChange={(e) => setAlt(e.target.value)} rows={2} />
         </label>
       </section>
-      <section aria-labelledby="targets-heading">
-        <h2 id="targets-heading">Publish to</h2>
-        {accounts !== null && accounts.length === 0 ? (
-          <p className="hint">Connect a Bluesky account on the Accounts page first.</p>
-        ) : (
-          (accounts ?? []).map((a) => (
-            <label key={a.id} className="check">
-              <input type="checkbox" checked={selected.includes(a.id)} onChange={() => toggle(a.id)} />@{a.handle}
+      {toYoutube && (
+        <section aria-labelledby="youtube-heading">
+          <h2 id="youtube-heading">YouTube</h2>
+          {shorts && <p className="hint">{shorts}</p>}
+          <label>
+            Title
+            <input value={title} onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          <p className={titleOver ? 'counter over' : 'counter'}>
+            {titleCount} / {YOUTUBE_MAX_TITLE}
+          </p>
+          <label>
+            Who can see it
+            <select value={privacy} onChange={(e) => setPrivacy(e.target.value as Privacy | '')}>
+              <option value="">Choose…</option>
+              {PRIVACY_OPTIONS.map((p) => (
+                <option key={p} value={p}>
+                  {PRIVACY_LABEL[p]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <fieldset className="radio-group">
+            <legend>Audience (required by YouTube and COPPA)</legend>
+            <label className="check">
+              <input
+                type="radio"
+                name="made-for-kids"
+                checked={madeForKids === true}
+                onChange={() => setMadeForKids(true)}
+              />
+              Yes, it&apos;s made for kids
             </label>
-          ))
-        )}
-      </section>
+            <label className="check">
+              <input
+                type="radio"
+                name="made-for-kids"
+                checked={madeForKids === false}
+                onChange={() => setMadeForKids(false)}
+              />
+              No, it&apos;s not made for kids
+            </label>
+          </fieldset>
+        </section>
+      )}
       <div>
         <button type="submit" className="primary" disabled={!canPublish}>
           Publish now

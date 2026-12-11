@@ -1,10 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { KeychainBanner } from '../components/KeychainBanner';
 import { errorMessage } from '../lib/errors';
-import { api, IpcError, type ConnectedAccount, type KeychainStatus } from '../lib/ipc';
+import {
+  api,
+  IpcError,
+  PUBLISHABLE,
+  type ClientCredential,
+  type ConnectedAccount,
+  type KeychainStatus,
+  type PlatformInfo,
+} from '../lib/ipc';
+import { formatHandle } from '../lib/text';
 
-export function AccountsPage() {
+export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void }) {
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
+  const [catalog, setCatalog] = useState<PlatformInfo[]>([]);
+  const [credentials, setCredentials] = useState<ClientCredential[]>([]);
   const [keychain, setKeychain] = useState<KeychainStatus | null>(null);
   const [handle, setHandle] = useState('');
   const [connecting, setConnecting] = useState(false);
@@ -13,11 +24,13 @@ export function AccountsPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.keychainStatus(), api.listAccounts()])
-      .then(([k, list]) => {
+    Promise.all([api.keychainStatus(), api.listAccounts(), api.platformCatalog(), api.listCredentials()])
+      .then(([k, list, cat, creds]) => {
         if (cancelled) return;
         setKeychain(k);
         setAccounts(list);
+        setCatalog(cat);
+        setCredentials(creds);
       })
       .catch((e: unknown) => {
         if (!cancelled) setError(errorMessage(e));
@@ -27,21 +40,28 @@ export function AccountsPage() {
     };
   }, []);
 
-  const connect = async (e: FormEvent) => {
-    e.preventDefault();
+  const label = (id: ConnectedAccount['platform']) => catalog.find((p) => p.id === id)?.label ?? id;
+
+  const run = async (start: () => Promise<ConnectedAccount>) => {
     setError(null);
     setNotice(null);
     setConnecting(true);
     try {
-      const account = await api.connectBluesky(handle.trim());
+      const account = await start();
       setAccounts((prev) => [...prev.filter((a) => a.id !== account.id), account]);
-      setHandle('');
+      return true;
     } catch (err) {
       if (err instanceof IpcError && err.code === 'canceled') setNotice(err.message);
       else setError(errorMessage(err));
+      return false;
     } finally {
       setConnecting(false);
     }
+  };
+
+  const connectBluesky = async (e: FormEvent) => {
+    e.preventDefault();
+    if (await run(() => api.connectBluesky(handle.trim()))) setHandle('');
   };
 
   const disconnect = async (id: string) => {
@@ -54,7 +74,51 @@ export function AccountsPage() {
     }
   };
 
-  const canConnect = keychain?.available === true && handle.trim() !== '' && !connecting;
+  const keychainOk = keychain?.available === true;
+  const canConnectBluesky = keychainOk && handle.trim() !== '' && !connecting;
+  const youtubeClient = credentials.find((c) => c.platform === 'youtube' && c.has_secret);
+
+  const body = (p: PlatformInfo) => {
+    if (p.id === 'bluesky')
+      return (
+        <form onSubmit={(e) => void connectBluesky(e)} className="inline-form">
+          <label>
+            Bluesky handle
+            <input
+              value={handle}
+              onChange={(e) => setHandle(e.target.value)}
+              placeholder="you.bsky.social"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={connecting}
+            />
+          </label>
+          <button type="submit" disabled={!canConnectBluesky}>
+            Connect
+          </button>
+        </form>
+      );
+    if (p.id === 'youtube')
+      return youtubeClient ? (
+        <button
+          type="button"
+          disabled={!keychainOk || connecting}
+          onClick={() => void run(() => api.connectYoutube(youtubeClient.id))}
+        >
+          Connect YouTube
+        </button>
+      ) : (
+        <p className="hint">
+          Add your Google OAuth client (client ID and secret) in Settings first. The setup guide walks you through it.{' '}
+          <button type="button" onClick={onOpenSettings}>
+            Open Settings
+          </button>
+        </p>
+      );
+    if (p.verdict === 'manual_only')
+      return <p className="hint">Assisted manual posting is planned: Fanout will prepare the post for you.</p>;
+    return <p className="hint">Coming soon.</p>;
+  };
 
   return (
     <div className="stack">
@@ -73,10 +137,15 @@ export function AccountsPage() {
             {accounts.map((a) => (
               <li key={a.id} className="row">
                 <span>
-                  <strong>@{a.handle}</strong> <span className="hint">Bluesky</span>
+                  <strong>{formatHandle(a.handle)}</strong> <span className="hint">{label(a.platform)}</span>
+                  {a.display_name && <span className="hint"> · {a.display_name}</span>}
                   {a.status === 'needs_reauth' && <span className="badge badge-warn">Reconnect needed</span>}
                 </span>
-                <button type="button" aria-label={`Disconnect @${a.handle}`} onClick={() => void disconnect(a.id)}>
+                <button
+                  type="button"
+                  aria-label={`Disconnect ${formatHandle(a.handle)}`}
+                  onClick={() => void disconnect(a.id)}
+                >
                   Disconnect
                 </button>
               </li>
@@ -84,31 +153,25 @@ export function AccountsPage() {
           </ul>
         )}
       </section>
-      <section aria-labelledby="connect-heading">
-        <h2 id="connect-heading">Connect Bluesky</h2>
-        <form onSubmit={(e) => void connect(e)} className="inline-form">
-          <label>
-            Bluesky handle
-            <input
-              value={handle}
-              onChange={(e) => setHandle(e.target.value)}
-              placeholder="you.bsky.social"
-              autoComplete="off"
-              spellCheck={false}
-              disabled={connecting}
-            />
-          </label>
-          <button type="submit" disabled={!canConnect}>
-            Connect
-          </button>
-          {connecting && (
+      <section aria-labelledby="connect-heading" className="stack">
+        <h2 id="connect-heading">Add an account</h2>
+        {connecting && (
+          <div className="actions">
+            <p className="hint">Finish signing in in your browser, then come back here.</p>
             <button type="button" onClick={() => void api.cancelConnect()}>
               Cancel
             </button>
-          )}
-        </form>
-        {connecting && <p className="hint">Finish signing in in your browser, then come back here.</p>}
+          </div>
+        )}
         {notice && <p className="hint">{notice}</p>}
+        {[...catalog]
+          .sort((a, b) => Number(PUBLISHABLE.includes(b.id)) - Number(PUBLISHABLE.includes(a.id)))
+          .map((p) => (
+            <article key={p.id} className="platform-card" aria-labelledby={`platform-${p.id}`}>
+              <h3 id={`platform-${p.id}`}>{p.label}</h3>
+              {body(p)}
+            </article>
+          ))}
       </section>
     </div>
   );
