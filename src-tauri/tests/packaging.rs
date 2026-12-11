@@ -16,7 +16,8 @@ fn read(rel: &str) -> String {
 }
 
 fn windows_config() -> Value {
-    serde_json::from_str(&read("src-tauri/tauri.windows.conf.json")).expect("valid JSON")
+    let text = read("src-tauri/tauri.windows.conf.json");
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("tauri.windows.conf.json: {e}"))
 }
 
 fn has_sha256(s: &str) -> bool {

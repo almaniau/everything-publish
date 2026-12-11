@@ -14,6 +14,7 @@ Local multi-platform video publisher. Plan: `docs/PLAN.md`. Current state and ne
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all`
 - `npm run coverage`, `npm run lint`, `npm run typecheck`
 - Real ffmpeg tests: `FANOUT_FFMPEG_TEST=1 cargo test --workspace`
+- Windows: run `scripts/fetch-ffmpeg-windows.sh` before any build (tauri-build needs the sidecars). Windows-only behavior gets `#[cfg(windows)]` tests that run on the windows-2022 CI job; cross-lint from Linux with `cargo clippy --target x86_64-pc-windows-gnu -p fanout-core --all-targets -- -D warnings`. Launch helper tools only through `media::process::quiet_command`.
 - Real keychain test on headless Linux: `FANOUT_KEYCHAIN_TEST=available scripts/with-linux-keyring.sh cargo test -p fanout-core --test keychain`
 
 ## ECC
