@@ -3,7 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('./routes/SettingsPage', () => ({ SettingsPage: () => <p>settings page</p> }));
-vi.mock('./routes/AccountsPage', () => ({ AccountsPage: () => <p>accounts page</p> }));
+vi.mock('./routes/AccountsPage', () => ({
+  AccountsPage: ({ onOpenSettings }: { onOpenSettings: () => void }) => (
+    <button type="button" onClick={onOpenSettings}>
+      accounts page
+    </button>
+  ),
+}));
 vi.mock('./routes/DashboardPage', () => ({ DashboardPage: () => <p>dashboard page</p> }));
 vi.mock('./routes/ComposePage', () => ({
   ComposePage: ({ onPublished }: { onPublished: () => void }) => (
@@ -37,5 +43,13 @@ describe('App', () => {
     render(<App />);
     await user.click(screen.getByRole('button', { name: 'fake publish' }));
     expect(screen.getByText('dashboard page')).toBeInTheDocument();
+  });
+
+  it('opens Settings from the Accounts page', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: 'Accounts' }));
+    await user.click(screen.getByRole('button', { name: 'accounts page' }));
+    expect(screen.getByText('settings page')).toBeInTheDocument();
   });
 });

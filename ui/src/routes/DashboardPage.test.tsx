@@ -77,4 +77,34 @@ describe('DashboardPage', () => {
     await user.click(await screen.findByRole('button', { name: /open post/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Not a Bluesky address.');
   });
+
+  it('explains posts published with limits and still links to them', async () => {
+    api.listJobs.mockResolvedValue([
+      {
+        ...published,
+        platform: 'youtube',
+        account_handle: '@mine',
+        status: 'limited',
+        error_code: 'private_only',
+        error_message: 'YouTube kept this video private.',
+        remote_url: 'https://www.youtube.com/shorts/vidA',
+      },
+    ]);
+    render(<DashboardPage pollMs={60_000} />);
+    const rows = await screen.findAllByRole('row');
+    expect(rows[1]).toHaveTextContent(/published with limits/i);
+    expect(rows[1]).toHaveTextContent('YouTube kept this video private.');
+    expect(rows[1]).toHaveTextContent('@mine');
+    expect(rows[1]).not.toHaveTextContent('@@mine');
+    expect(within(rows[1] as HTMLElement).getByText('YouTube kept this video private.')).toHaveClass('hint');
+    expect(within(rows[1] as HTMLElement).getByRole('button', { name: /open post/i })).toBeInTheDocument();
+  });
+
+  it('names the processing step without assuming Bluesky', async () => {
+    api.listJobs.mockResolvedValue([{ ...job, platform: 'youtube', phase: 'remote_processing' }]);
+    render(<DashboardPage pollMs={60_000} />);
+    const rows = await screen.findAllByRole('row');
+    expect(rows[1]).toHaveTextContent(/processing/i);
+    expect(rows[1]).not.toHaveTextContent(/bluesky/i);
+  });
 });

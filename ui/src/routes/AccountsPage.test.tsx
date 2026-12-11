@@ -1,12 +1,15 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { blueskyAccount } from '../test/fixtures';
+import { blueskyAccount, catalog, youtubeAccount, ytCredential } from '../test/fixtures';
 
 const api = {
   keychainStatus: vi.fn(),
   listAccounts: vi.fn(),
   connectBluesky: vi.fn(),
+  connectYoutube: vi.fn(),
+  platformCatalog: vi.fn(),
+  listCredentials: vi.fn(),
   cancelConnect: vi.fn(),
   disconnectAccount: vi.fn(),
 };
@@ -21,6 +24,8 @@ beforeEach(() => {
   api.listAccounts.mockResolvedValue([]);
   api.cancelConnect.mockResolvedValue(undefined);
   api.disconnectAccount.mockResolvedValue(undefined);
+  api.platformCatalog.mockResolvedValue(catalog);
+  api.listCredentials.mockResolvedValue([ytCredential]);
 });
 
 describe('AccountsPage', () => {
@@ -29,13 +34,13 @@ describe('AccountsPage', () => {
       blueskyAccount,
       { ...blueskyAccount, id: '01930000-0000-7000-8000-0000000000a2', handle: 'bob.test', status: 'needs_reauth' },
     ]);
-    render(<AccountsPage />);
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
     expect(await screen.findByText('@alice.test')).toBeInTheDocument();
     expect(screen.getByText('@bob.test').closest('li')).toHaveTextContent(/reconnect needed/i);
   });
 
   it('shows an empty state', async () => {
-    render(<AccountsPage />);
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
     expect(await screen.findByText(/no accounts connected yet/i)).toBeInTheDocument();
   });
 
@@ -43,7 +48,7 @@ describe('AccountsPage', () => {
     let finish: (v: unknown) => void = () => {};
     api.connectBluesky.mockReturnValue(new Promise((r) => (finish = r)));
     const user = userEvent.setup();
-    render(<AccountsPage />);
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
     await user.type(await screen.findByLabelText(/bluesky handle/i), '  alice.test ');
     await user.click(screen.getByRole('button', { name: /^connect$/i }));
     expect(api.connectBluesky).toHaveBeenCalledWith('alice.test');
@@ -56,14 +61,14 @@ describe('AccountsPage', () => {
   });
 
   it('requires a handle', async () => {
-    render(<AccountsPage />);
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
     expect(await screen.findByRole('button', { name: /^connect$/i })).toBeDisabled();
   });
 
   it('reports connect errors but treats cancel quietly', async () => {
     const user = userEvent.setup();
     api.connectBluesky.mockRejectedValueOnce(new IpcError('network', 'Could not reach bsky.social.'));
-    render(<AccountsPage />);
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
     await user.type(await screen.findByLabelText(/bluesky handle/i), 'alice.test');
     await user.click(screen.getByRole('button', { name: /^connect$/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach bsky.social.');
@@ -76,7 +81,7 @@ describe('AccountsPage', () => {
   it('disables connect without a keychain', async () => {
     api.keychainStatus.mockResolvedValue({ available: false, message: 'no dbus' });
     const user = userEvent.setup();
-    render(<AccountsPage />);
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
     await user.type(await screen.findByLabelText(/bluesky handle/i), 'alice.test');
     expect(screen.getByRole('button', { name: /^connect$/i })).toBeDisabled();
     expect(screen.getByRole('alert')).toHaveTextContent(/keychain/i);
@@ -85,7 +90,7 @@ describe('AccountsPage', () => {
   it('disconnects an account', async () => {
     api.listAccounts.mockResolvedValue([blueskyAccount]);
     const user = userEvent.setup();
-    render(<AccountsPage />);
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
     await user.click(await screen.findByRole('button', { name: /disconnect @alice.test/i }));
     expect(api.disconnectAccount).toHaveBeenCalledWith(blueskyAccount.id);
     await waitFor(() => expect(screen.queryByText('@alice.test')).not.toBeInTheDocument());
@@ -93,14 +98,53 @@ describe('AccountsPage', () => {
 
   it('shows load and disconnect failures', async () => {
     api.listAccounts.mockRejectedValueOnce(new IpcError('internal', 'boom'));
-    const { unmount } = render(<AccountsPage />);
+    const { unmount } = render(<AccountsPage onOpenSettings={vi.fn()} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('boom');
     unmount();
     api.listAccounts.mockResolvedValue([blueskyAccount]);
     api.disconnectAccount.mockRejectedValue(new IpcError('keychain_unavailable', 'no keychain'));
     const user = userEvent.setup();
-    render(<AccountsPage />);
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
     await user.click(await screen.findByRole('button', { name: /disconnect @alice.test/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('no keychain');
+  });
+
+  it('connects a YouTube channel with the Google credentials from Settings', async () => {
+    api.connectYoutube.mockResolvedValue(youtubeAccount);
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: /connect youtube/i }));
+    expect(api.connectYoutube).toHaveBeenCalledWith(ytCredential.id);
+    const row = (await screen.findByText('@mine')).closest('li');
+    expect(row).toHaveTextContent('YouTube');
+    expect(row).toHaveTextContent('My Channel');
+    expect(row).not.toHaveTextContent('@@mine');
+  });
+
+  it('sends YouTube setup to Settings when no Google client is saved', async () => {
+    api.listCredentials.mockResolvedValue([{ ...ytCredential, has_secret: false }]);
+    const onOpenSettings = vi.fn();
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={onOpenSettings} />);
+    expect(await screen.findByText(/add your google oauth client/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /connect youtube/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /open settings/i }));
+    expect(onOpenSettings).toHaveBeenCalled();
+  });
+
+  it('reports YouTube sign-in errors', async () => {
+    api.connectYoutube.mockRejectedValue(new IpcError('invalid', 'This Google account has no YouTube channel.'));
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: /connect youtube/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no youtube channel/i);
+  });
+
+  it('lists the platforms that are not available yet', async () => {
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    const linkedin = (await screen.findByRole('heading', { name: 'LinkedIn' })).closest('article');
+    expect(linkedin).toHaveTextContent(/coming soon/i);
+    const x = screen.getByRole('heading', { name: 'X' }).closest('article');
+    expect(x).toHaveTextContent(/assisted manual/i);
   });
 });

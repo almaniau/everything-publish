@@ -89,3 +89,23 @@ export const job: Job = {
   updated_at: '2026-12-10T20:00:05Z',
   published_at: null,
 };
+
+export const youtubeAccount: ConnectedAccount = {
+  ...blueskyAccount,
+  id: '01930000-0000-7000-8000-0000000000a9',
+  platform: 'youtube',
+  credential_id: ytCredential.id,
+  remote_account_id: 'UC123',
+  handle: '@mine',
+  display_name: 'My Channel',
+  server_url: null,
+  scopes_granted: ['https://www.googleapis.com/auth/youtube.upload'],
+};
+
+export const landscape: Video = {
+  ...video,
+  id: '01930000-0000-7000-8000-0000000000b9',
+  file_name: 'wide.mp4',
+  width: 1920,
+  height: 1080,
+};

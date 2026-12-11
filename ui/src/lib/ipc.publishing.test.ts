@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { blueskyAccount, job, video } from '../test/fixtures';
+import { blueskyAccount, job, video, youtubeAccount, ytCredential } from '../test/fixtures';
 
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
@@ -29,6 +29,12 @@ describe('publishing ipc', () => {
     expect(invoke).toHaveBeenLastCalledWith('disconnect_account', { id: blueskyAccount.id });
   });
 
+  it('connects YouTube with a saved credential', async () => {
+    invoke.mockResolvedValue(youtubeAccount);
+    await expect(api.connectYoutube(ytCredential.id)).resolves.toEqual(youtubeAccount);
+    expect(invoke).toHaveBeenCalledWith('connect_youtube', { credentialId: ytCredential.id });
+  });
+
   it('chooses and lists videos', async () => {
     invoke.mockResolvedValue(null);
     await expect(api.chooseVideo()).resolves.toBeNull();
@@ -39,7 +45,15 @@ describe('publishing ipc', () => {
   });
 
   it('publishes, lists, retries, and opens jobs', async () => {
-    const input = { video_id: video.id, account_ids: [blueskyAccount.id], text: 'hi', alt: null };
+    const input = {
+      video_id: video.id,
+      account_ids: [blueskyAccount.id],
+      text: 'hi',
+      alt: null,
+      title: 'My short',
+      privacy: 'unlisted' as const,
+      made_for_kids: false,
+    };
     invoke.mockResolvedValue([job]);
     await expect(api.publishNow(input)).resolves.toEqual([job]);
     expect(invoke).toHaveBeenCalledWith('publish_now', { input });
