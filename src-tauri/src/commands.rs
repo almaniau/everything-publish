@@ -103,6 +103,15 @@ pub async fn connect_bluesky<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn connect_youtube<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    credential_id: Uuid,
+) -> ApiResult<ConnectedAccount> {
+    publishing::connect_youtube(&state, &SystemBrowser(app), credential_id).await
+}
+
+#[tauri::command]
 pub fn cancel_connect(state: State<'_, AppState>) {
     publishing::cancel_connect(&state);
 }

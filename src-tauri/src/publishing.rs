@@ -1,8 +1,11 @@
-//! Phase 2 command logic: accounts (Bluesky connect), videos, and publish jobs.
+//! Command logic: accounts (Bluesky and YouTube connect), videos, and publish jobs.
 //! Plain functions over [`AppState`]; `commands.rs` adds the window glue and task spawning.
 
 use fanout_core::accounts::{self, ConnectedAccount};
-use fanout_core::adapters::bluesky::{auth as bsky_auth, post};
+use fanout_core::adapters::bluesky::auth as bsky_auth;
+use fanout_core::adapters::registry;
+use fanout_core::adapters::youtube::auth as yt_auth;
+use fanout_core::catalog;
 use fanout_core::jobs::{self, Job, JobStatus, Privacy, ResolvedMetadata};
 use fanout_core::media::locate::{locate, Search, Tool};
 use fanout_core::media::probe;
@@ -63,13 +66,7 @@ pub fn list_accounts(state: &AppState) -> ApiResult<Vec<ConnectedAccount>> {
 /// unavailable (fail closed). A newer attempt cancels an older one.
 pub async fn connect_bluesky(state: &AppState, browser: &dyn Browser, handle: String) -> ApiResult<ConnectedAccount> {
     let secrets = secrets(state)?.clone();
-    let cancel = CancellationToken::new();
-    {
-        let mut slot = state.connect_cancel.lock().map_err(|_| ApiError::internal())?;
-        if let Some(old) = slot.replace(cancel.clone()) {
-            old.cancel();
-        }
-    }
+    let cancel = begin_connect(state)?;
     let result = bsky_auth::connect(
         &state.http,
         &state.atproto,
@@ -80,26 +77,56 @@ pub async fn connect_bluesky(state: &AppState, browser: &dyn Browser, handle: St
         &handle,
     )
     .await;
-    // Ours is finished; clear the slot unless a newer attempt replaced it.
-    cancel.cancel();
-    if let Ok(mut slot) = state.connect_cancel.lock() {
-        if slot.as_ref().is_some_and(CancellationToken::is_cancelled) {
-            *slot = None;
-        }
-    }
+    end_connect(state, &cancel);
     let connected = result?;
     let mut db = db(state)?;
     Ok(bsky_auth::save(&mut db, secrets.as_ref(), &connected)?)
 }
 
 /// Interactive YouTube sign-in with the user's own Google OAuth client (from Settings).
+/// Fails closed without the keychain, and checks the credential before opening a browser.
 pub async fn connect_youtube(
     state: &AppState,
     browser: &dyn Browser,
     credential_id: Uuid,
 ) -> ApiResult<ConnectedAccount> {
-    let _ = (state, browser, credential_id);
-    todo!("connect_youtube")
+    let secrets = secrets(state)?.clone();
+    let client = yt_auth::load_client(&*db(state)?, secrets.as_ref(), credential_id)?;
+    let cancel = begin_connect(state)?;
+    let result = yt_auth::connect(
+        &state.http,
+        &state.youtube,
+        &client,
+        credential_id,
+        browser,
+        &state.loopback,
+        cancel.clone(),
+    )
+    .await;
+    end_connect(state, &cancel);
+    let connected = result?;
+    let mut db = db(state)?;
+    Ok(yt_auth::save(&mut db, secrets.as_ref(), &connected)?)
+}
+
+/// Register a new sign-in attempt, cancelling any older one.
+fn begin_connect(state: &AppState) -> ApiResult<CancellationToken> {
+    let cancel = CancellationToken::new();
+    let mut slot = state.connect_cancel.lock().map_err(|_| ApiError::internal())?;
+    if let Some(old) = slot.replace(cancel.clone()) {
+        old.cancel();
+    }
+    Ok(cancel)
+}
+
+/// Ours is finished; clear the slot unless a newer attempt replaced it.
+fn end_connect(state: &AppState, cancel: &CancellationToken) {
+    cancel.cancel();
+    if let Ok(mut slot) = state.connect_cancel.lock() {
+        if slot.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            *slot = None;
+        }
+    }
 }
 
 pub fn cancel_connect(state: &AppState) {
@@ -110,9 +137,16 @@ pub fn cancel_connect(state: &AppState) {
     }
 }
 
+/// Revoke at the platform (best effort), then delete the local sign-in and its secrets.
 pub async fn disconnect_account(state: &AppState, id: Uuid) -> ApiResult<()> {
     let secrets = secrets(state)?.clone();
-    Ok(bsky_auth::disconnect(&state.http, &state.nonces, &state.db, secrets.as_ref(), id).await?)
+    let platform = accounts::get(&*db(state)?, id)?.platform;
+    match platform {
+        PlatformId::Youtube => {
+            Ok(yt_auth::disconnect(&state.http, &state.youtube, &state.db, secrets.as_ref(), id).await?)
+        }
+        _ => Ok(bsky_auth::disconnect(&state.http, &state.nonces, &state.db, secrets.as_ref(), id).await?),
+    }
 }
 
 /// Validate, probe with ffprobe (per Settings), and store a source video.
@@ -152,31 +186,45 @@ pub struct PublishInput {
     pub made_for_kids: Option<bool>,
 }
 
-/// Validate for every target, then create pending jobs. The caller spawns the runners.
+/// Validate for every target platform with its own rules, then create pending jobs.
+/// Nothing is created unless every target passes. The caller spawns the runners.
 pub fn publish_now(state: &AppState, input: PublishInput) -> ApiResult<Vec<Job>> {
     let mut db = db(state)?;
     let video = videos::get(&db, input.video_id)?;
-    let alt = input.alt.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    let mut platforms = Vec::new();
     for id in &input.account_ids {
-        let account = accounts::get(&db, *id)?;
-        if account.platform != PlatformId::Bluesky {
+        let platform = accounts::get(&db, *id)?.platform;
+        if !registry::can_publish(platform) {
             return Err(ApiError::new(
                 ErrorCode::Invalid,
-                format!("Publishing to {} is not available yet.", account.handle),
+                format!("Publishing to {} is not available yet.", catalog::info(platform).label),
             ));
         }
-    }
-    let issues = post::validate(&input.text, alt.as_deref(), &video.media_info());
-    if !issues.is_empty() {
-        return Err(ApiError::new(ErrorCode::Invalid, issues.join(" ")));
+        if !platforms.contains(&platform) {
+            platforms.push(platform);
+        }
     }
     let meta = ResolvedMetadata {
         text: input.text,
-        alt,
-        ..Default::default()
+        alt: trimmed(input.alt),
+        title: trimmed(input.title),
+        privacy: input.privacy,
+        made_for_kids: input.made_for_kids,
     };
+    let media = video.media_info();
+    let issues: Vec<String> = platforms
+        .iter()
+        .flat_map(|p| registry::validate(*p, &meta, &media))
+        .collect();
+    if !issues.is_empty() {
+        return Err(ApiError::new(ErrorCode::Invalid, issues.join(" ")));
+    }
     let targets: Vec<_> = input.account_ids.iter().map(|id| (*id, meta.clone())).collect();
     Ok(jobs::create_now(&mut db, input.video_id, &targets)?)
+}
+
+fn trimmed(s: Option<String>) -> Option<String> {
+    s.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 pub fn list_jobs(state: &AppState) -> ApiResult<Vec<Job>> {
@@ -189,16 +237,26 @@ pub fn retry_job(state: &AppState, id: Uuid) -> ApiResult<Job> {
     Ok(jobs::get(&db, id)?)
 }
 
-/// The published post's web address. Only `https://bsky.app/` links are ever opened.
+/// The post's web address. Only https links on the job platform's own hosts are opened.
 pub fn post_url(state: &AppState, id: Uuid) -> ApiResult<Url> {
     let job = jobs::get(&*db(state)?, id)?;
     let raw = job
         .remote_url
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "This job has not been published yet."))?;
+    let hosts = job
+        .platform
+        .parse::<PlatformId>()
+        .map(registry::post_hosts)
+        .unwrap_or(&[]);
     Url::parse(&raw)
         .ok()
-        .filter(|u| u.scheme() == "https" && u.host_str() == Some("bsky.app") && u.port().is_none())
-        .ok_or_else(|| ApiError::new(ErrorCode::Invalid, "The post link is not a Bluesky address."))
+        .filter(|u| u.scheme() == "https" && u.port().is_none() && u.host_str().is_some_and(|h| hosts.contains(&h)))
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::Invalid,
+                "The post link does not point at the platform's website.",
+            )
+        })
 }
 
 pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {

@@ -63,6 +63,7 @@ pub fn run() {
             commands::delete_credential,
             commands::list_accounts,
             commands::connect_bluesky,
+            commands::connect_youtube,
             commands::cancel_connect,
             commands::disconnect_account,
             commands::choose_video,

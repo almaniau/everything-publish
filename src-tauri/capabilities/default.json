@@ -17,6 +17,7 @@
     "allow-delete-credential",
     "allow-list-accounts",
     "allow-connect-bluesky",
+    "allow-connect-youtube",
     "allow-cancel-connect",
     "allow-disconnect-account",
     "allow-choose-video",
