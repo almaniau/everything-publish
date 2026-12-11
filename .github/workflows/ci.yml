@@ -76,6 +76,6 @@ jobs:
         env:
           FANOUT_KEYCHAIN_TEST: available
         run: |
-          cmd=(cargo llvm-cov --workspace --fail-under-lines 80
+          cmd=(cargo llvm-cov --workspace --no-fail-fast --fail-under-lines 80
                --ignore-filename-regex 'src-tauri/src/(main|lib|commands)\.rs')
           if [[ "$RUNNER_OS" == "Linux" ]]; then scripts/with-linux-keyring.sh "${cmd[@]}"; else "${cmd[@]}"; fi
