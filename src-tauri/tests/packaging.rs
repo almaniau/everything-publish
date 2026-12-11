@@ -120,3 +120,12 @@ fn smoke_test_checks_install_sidecars_launch_data_and_uninstall() {
         assert!(ps.contains(needle), "smoke script does not check {needle}");
     }
 }
+
+#[test]
+fn installer_ships_fanouts_own_gpl3_license() {
+    let license = read("LICENSE");
+    assert!(license.contains("GNU GENERAL PUBLIC LICENSE"));
+    assert!(license.contains("Version 3, 29 June 2007"));
+    let c = windows_config();
+    assert_eq!(c["bundle"]["resources"]["../LICENSE"], "licenses/FANOUT-LICENSE.txt");
+}
