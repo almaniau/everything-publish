@@ -19,6 +19,7 @@ use url::Url;
 use super::PublishError;
 use crate::oauth::loopback::{LoopbackHost, RedirectPort};
 use crate::oauth::oauth2::Provider;
+use crate::secrets::SecretString;
 
 /// Graph API version. v24.0 expired on 2026-10-06; v26.0 shipped 2026-07-29.
 pub const GRAPH_VERSION: &str = "v26.0";
@@ -103,6 +104,104 @@ impl Endpoints {
 pub trait Progress: Send {
     fn checkpoint(&mut self, phase: super::Phase, cp: &Value) -> Result<(), PublishError>;
     fn progress(&mut self, pct: u8);
+}
+
+fn unreachable(host: &str) -> PublishError {
+    PublishError::Transient(format!("could not reach {host}"))
+}
+
+async fn graph_send(req: reqwest::RequestBuilder) -> Result<Value, PublishError> {
+    let resp = req.send().await.map_err(|_| unreachable("graph.facebook.com"))?;
+    let status = resp.status();
+    let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(graph_error(status, &body))
+    }
+}
+
+/// `GET` a Graph API path with the Page token.
+pub(crate) async fn graph_get(
+    http: &reqwest::Client,
+    endpoints: &Endpoints,
+    path: &str,
+    query: &[(&str, &str)],
+    token: &SecretString,
+) -> Result<Value, PublishError> {
+    let mut url = endpoints.graph_url(path)?;
+    url.query_pairs_mut().extend_pairs(query);
+    graph_send(http.get(url).bearer_auth(token.expose())).await
+}
+
+/// `POST` a form to a Graph API path with the Page token.
+pub(crate) async fn graph_post(
+    http: &reqwest::Client,
+    endpoints: &Endpoints,
+    path: &str,
+    form: &[(&str, &str)],
+    token: &SecretString,
+) -> Result<Value, PublishError> {
+    let url = endpoints.graph_url(path)?;
+    graph_send(http.post(url).bearer_auth(token.expose()).form(form)).await
+}
+
+/// Send the whole file to Meta's upload host (`rupload.facebook.com`), streamed from disk.
+/// `upload_path` is relative to the upload host, so the file can only go to Meta.
+pub(crate) async fn rupload(
+    http: &reqwest::Client,
+    endpoints: &Endpoints,
+    upload_path: &str,
+    token: &SecretString,
+    file: &std::path::Path,
+) -> Result<(), PublishError> {
+    let url = endpoints
+        .rupload
+        .join(upload_path)
+        .map_err(|_| PublishError::Validation("bad upload address".into()))?;
+    let read = |e: std::io::Error| PublishError::Validation(format!("Cannot read the video file: {e}."));
+    let size = tokio::fs::metadata(file).await.map_err(read)?.len();
+    let handle = tokio::fs::File::open(file).await.map_err(read)?;
+    let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(handle));
+    let resp = http
+        .post(url)
+        .header("authorization", format!("OAuth {}", token.expose()))
+        .header("offset", "0")
+        .header("file_size", size.to_string())
+        .header(reqwest::header::CONTENT_LENGTH, size.to_string())
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| unreachable("rupload.facebook.com"))?;
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+    let message: String = body
+        .pointer("/debug_info/message")
+        .or_else(|| body.pointer("/error/message"))
+        .and_then(Value::as_str)
+        .unwrap_or("no details")
+        .chars()
+        .take(200)
+        .collect();
+    Err(match status {
+        StatusCode::UNAUTHORIZED => PublishError::NeedsReauth,
+        StatusCode::TOO_MANY_REQUESTS => PublishError::RateLimited { retry_after_secs: None },
+        s if s.is_server_error() => PublishError::Transient(format!("Meta's upload server answered {s}")),
+        _ => PublishError::Validation(format!("Meta rejected the upload: {message}")),
+    })
+}
+
+/// Save a typed checkpoint through the JSON-based [`Progress`].
+pub(crate) fn save<T: serde::Serialize>(
+    sink: &mut dyn Progress,
+    phase: super::Phase,
+    cp: &T,
+) -> Result<(), PublishError> {
+    let value = serde_json::to_value(cp).map_err(|e| PublishError::Transient(e.to_string()))?;
+    sink.checkpoint(phase, &value)
 }
 
 /// The redirect URI to register in the Meta app for `port`.

@@ -15,9 +15,11 @@ use std::path::Path;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Endpoints, Progress};
+use serde_json::Value;
+
+use super::{graph_get, graph_post, rupload, save, Endpoints, Progress, GRAPH_VERSION};
 use crate::adapters::bluesky::publish::PollPolicy;
-use crate::adapters::PublishError;
+use crate::adapters::{Phase, PublishError};
 use crate::jobs::ResolvedMetadata;
 use crate::media::probe::MediaInfo;
 use crate::secrets::SecretString;
@@ -52,9 +54,97 @@ pub struct Published {
     pub url: String,
 }
 
+fn count_tagged(text: &str, mark: char) -> usize {
+    text.split_whitespace()
+        .filter(|w| w.starts_with(mark) && w.chars().count() > 1)
+        .count()
+}
+
 pub fn validate(meta: &ResolvedMetadata, media: &MediaInfo) -> Vec<String> {
-    let _ = (meta, media);
-    todo!("instagram::validate")
+    let mut issues = Vec::new();
+    let caption = &meta.text;
+    if caption.chars().count() > MAX_CAPTION_CHARS {
+        issues.push(format!(
+            "The Instagram caption is longer than {MAX_CAPTION_CHARS} characters."
+        ));
+    }
+    if count_tagged(caption, '#') > MAX_HASHTAGS {
+        issues.push(format!(
+            "Instagram allows at most {MAX_HASHTAGS} hashtags in a caption."
+        ));
+    }
+    if count_tagged(caption, '@') > MAX_MENTIONS {
+        issues.push(format!(
+            "Instagram allows at most {MAX_MENTIONS} mentions in a caption."
+        ));
+    }
+    if media.video.is_none() {
+        issues.push("The file has no video stream, so it cannot be an Instagram Reel.".into());
+    }
+    if media.duration_ms.is_some_and(|ms| !(MIN_MS..=MAX_MS).contains(&ms)) {
+        issues.push("Instagram Reels must be 3 seconds to 15 minutes long.".into());
+    }
+    if media.size_bytes > MAX_BYTES {
+        issues.push(format!(
+            "The file is larger than Instagram's {} MB limit for Reels.",
+            MAX_BYTES / (1024 * 1024)
+        ));
+    }
+    issues
+}
+
+fn profile_url(username: &str) -> String {
+    format!("https://www.instagram.com/{username}/")
+}
+
+async fn check_limit(http: &Client, endpoints: &Endpoints, token: &SecretString, ig: &str) -> Result<(), PublishError> {
+    let path = format!("{ig}/content_publishing_limit");
+    match graph_get(http, endpoints, &path, &[("fields", "quota_usage,config")], token).await {
+        Ok(body) => {
+            let usage = body.pointer("/data/0/quota_usage").and_then(Value::as_u64);
+            let total = body.pointer("/data/0/config/quota_total").and_then(Value::as_u64);
+            match (usage, total) {
+                (Some(u), Some(t)) if u >= t => Err(PublishError::QuotaExhausted(format!(
+                    "Instagram's limit of {t} API posts in 24 hours is used up. Retry once the oldest of those posts is a day old."
+                ))),
+                _ => Ok(()),
+            }
+        }
+        Err(PublishError::NeedsReauth) => Err(PublishError::NeedsReauth),
+        // The limit is advisory; publishing reports the real error if there is one.
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read Instagram's publishing limit");
+            Ok(())
+        }
+    }
+}
+
+/// `(status_code, status)` of a container.
+async fn container_status(
+    http: &Client,
+    endpoints: &Endpoints,
+    token: &SecretString,
+    id: &str,
+) -> Result<(String, String), PublishError> {
+    let body = graph_get(http, endpoints, id, &[("fields", "status_code,status")], token).await?;
+    let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    Ok((text("status_code"), text("status")))
+}
+
+async fn permalink(
+    http: &Client,
+    endpoints: &Endpoints,
+    token: &SecretString,
+    media_id: &str,
+    username: &str,
+) -> String {
+    match graph_get(http, endpoints, media_id, &[("fields", "permalink")], token).await {
+        Ok(body) => body
+            .get("permalink")
+            .and_then(Value::as_str)
+            .map_or_else(|| profile_url(username), str::to_owned),
+        Err(_) => profile_url(username),
+    }
 }
 
 pub async fn publish(
@@ -66,8 +156,124 @@ pub async fn publish(
     poll: &PollPolicy,
     sink: &mut dyn Progress,
 ) -> Result<Published, PublishError> {
-    let _ = (http, endpoints, token, input, checkpoint, poll, sink);
-    todo!("instagram::publish")
+    let mut cp = checkpoint;
+    if let Some(media_id) = cp.media_id.clone() {
+        let url = permalink(http, endpoints, token, &media_id, input.username).await;
+        return Ok(Published { media_id, url });
+    }
+    let mut finished = false;
+    if let Some(id) = cp.container_id.clone() {
+        match container_status(http, endpoints, token, &id).await {
+            Ok((code, status)) => match code.as_str() {
+                "PUBLISHED" => {
+                    return Ok(Published {
+                        media_id: id,
+                        url: profile_url(input.username),
+                    })
+                }
+                "ERROR" => return Err(PublishError::RemoteProcessingFailed(status)),
+                "EXPIRED" => cp = Checkpoint::default(),
+                "FINISHED" => finished = true,
+                _ => {}
+            },
+            // The container is gone; start again.
+            Err(PublishError::Validation(_)) => cp = Checkpoint::default(),
+            Err(e) => return Err(e),
+        }
+    }
+
+    let id = match cp.container_id.clone() {
+        Some(id) => id,
+        None => {
+            check_limit(http, endpoints, token, input.ig_user_id).await?;
+            let share = if input.share_to_feed { "true" } else { "false" };
+            let body = graph_post(
+                http,
+                endpoints,
+                &format!("{}/media", input.ig_user_id),
+                &[
+                    ("media_type", "REELS"),
+                    ("upload_type", "resumable"),
+                    ("caption", input.caption),
+                    ("share_to_feed", share),
+                ],
+                token,
+            )
+            .await?;
+            let id = body
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| PublishError::Transient("Instagram did not return a container id".into()))?
+                .to_owned();
+            cp.container_id = Some(id.clone());
+            save(sink, Phase::Uploading, &cp)?;
+            sink.progress(10);
+            id
+        }
+    };
+
+    if !finished && !cp.uploaded {
+        rupload(
+            http,
+            endpoints,
+            &format!("ig-api-upload/{GRAPH_VERSION}/{id}"),
+            token,
+            input.path,
+        )
+        .await?;
+        cp.uploaded = true;
+        save(sink, Phase::RemoteProcessing, &cp)?;
+        sink.progress(70);
+    }
+
+    if !finished {
+        let started = tokio::time::Instant::now();
+        loop {
+            let (code, status) = container_status(http, endpoints, token, &id).await?;
+            match code.as_str() {
+                "FINISHED" => break,
+                "PUBLISHED" => {
+                    return Ok(Published {
+                        media_id: id,
+                        url: profile_url(input.username),
+                    })
+                }
+                "ERROR" => return Err(PublishError::RemoteProcessingFailed(status)),
+                "EXPIRED" => {
+                    save(sink, Phase::Uploading, &Checkpoint::default())?;
+                    return Err(PublishError::Transient(
+                        "Instagram let the upload expire. Retry to upload it again.".into(),
+                    ));
+                }
+                _ if started.elapsed() >= poll.max_wait => {
+                    return Err(PublishError::Transient(
+                        "Instagram is still processing the video. Retry in a few minutes.".into(),
+                    ))
+                }
+                _ => tokio::time::sleep(poll.interval).await,
+            }
+        }
+    }
+    sink.progress(90);
+
+    let body = graph_post(
+        http,
+        endpoints,
+        &format!("{}/media_publish", input.ig_user_id),
+        &[("creation_id", id.as_str())],
+        token,
+    )
+    .await?;
+    let media_id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| PublishError::Transient("Instagram did not return the post id".into()))?
+        .to_owned();
+    cp.media_id = Some(media_id.clone());
+    save(sink, Phase::Publishing, &cp)?;
+    let url = permalink(http, endpoints, token, &media_id, input.username).await;
+    sink.progress(100);
+    Ok(Published { media_id, url })
 }
 
 #[cfg(test)]

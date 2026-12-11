@@ -11,8 +11,10 @@ use std::path::Path;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Endpoints, Progress};
-use crate::adapters::PublishError;
+use serde_json::Value;
+
+use super::{graph_get, graph_post, rupload, save, Endpoints, Progress, GRAPH_VERSION};
+use crate::adapters::{Phase, PublishError};
 use crate::jobs::ResolvedMetadata;
 use crate::media::probe::MediaInfo;
 use crate::secrets::SecretString;
@@ -58,19 +60,67 @@ pub struct Published {
 
 /// Reel when vertical 9:16 (rotation-aware), at least 540x960, and 3 to 90 seconds.
 pub fn kind_for(media: &MediaInfo) -> Kind {
-    let _ = media;
-    todo!("kind_for")
+    let Some(v) = &media.video else { return Kind::Video };
+    let (w, h) = if v.rotation % 180 == 90 {
+        (v.height, v.width)
+    } else {
+        (v.width, v.height)
+    };
+    let nine_sixteen = w > 0 && (f64::from(h) / f64::from(w) - 16.0 / 9.0).abs() < 0.02;
+    let big_enough = w >= 540 && h >= 960;
+    let length_ok = media
+        .duration_ms
+        .is_some_and(|ms| (REEL_MIN_MS..=REEL_MAX_MS).contains(&ms));
+    if nine_sixteen && big_enough && length_ok {
+        Kind::Reel
+    } else {
+        Kind::Video
+    }
 }
 
 /// One sentence for Compose: Reel or Page video, and why.
 pub fn kind_note(media: &MediaInfo) -> &'static str {
-    let _ = media;
-    todo!("kind_note")
+    match kind_for(media) {
+        Kind::Reel => "This will be a Facebook Reel.",
+        Kind::Video => "This will be a Facebook Page video: Reels must be vertical 9:16 and 3 to 90 seconds long.",
+    }
 }
 
 pub fn validate(meta: &ResolvedMetadata, media: &MediaInfo) -> Vec<String> {
-    let _ = (meta, media);
-    todo!("facebook::validate")
+    let mut issues = Vec::new();
+    if meta.text.chars().count() > MAX_DESCRIPTION_CHARS {
+        issues.push(format!(
+            "The Facebook post text is longer than {MAX_DESCRIPTION_CHARS} characters."
+        ));
+    }
+    if media.video.is_none() {
+        issues.push("The file has no video stream, so it cannot be posted as a Facebook video.".into());
+    }
+    if media.duration_ms.is_some_and(|ms| ms > MAX_MS) {
+        issues.push("Facebook Page videos can be at most 240 minutes long.".into());
+    }
+    if media.size_bytes > MAX_BYTES {
+        issues.push("The file is larger than Facebook's 10 GB limit.".into());
+    }
+    issues
+}
+
+fn url_for(kind: Kind, page_id: &str, video_id: &str) -> String {
+    match kind {
+        Kind::Reel => format!("https://www.facebook.com/reel/{video_id}"),
+        Kind::Video => format!("https://www.facebook.com/{page_id}/videos/{video_id}"),
+    }
+}
+
+/// Whether `finish` already went through (checked only when resuming after the upload).
+async fn already_published(
+    http: &Client,
+    endpoints: &Endpoints,
+    token: &SecretString,
+    video_id: &str,
+) -> Result<bool, PublishError> {
+    let body = graph_get(http, endpoints, video_id, &[("fields", "status")], token).await?;
+    Ok(body.pointer("/status/publishing_phase/status").and_then(Value::as_str) == Some("complete"))
 }
 
 pub async fn publish(
@@ -81,8 +131,84 @@ pub async fn publish(
     checkpoint: Checkpoint,
     sink: &mut dyn Progress,
 ) -> Result<Published, PublishError> {
-    let _ = (http, endpoints, token, input, checkpoint, sink);
-    todo!("facebook::publish")
+    let mut cp = checkpoint;
+    let kind = cp.kind.unwrap_or(input.kind);
+    if let (true, Some(id)) = (cp.published, cp.video_id.clone()) {
+        return Ok(Published {
+            url: url_for(kind, input.page_id, &id),
+            video_id: id,
+        });
+    }
+    let edge = match kind {
+        Kind::Reel => format!("{}/video_reels", input.page_id),
+        Kind::Video => format!("{}/videos", input.page_id),
+    };
+    let resumed_after_upload = cp.uploaded && cp.video_id.is_some();
+
+    let id = match cp.video_id.clone() {
+        Some(id) => id,
+        None => {
+            let body = graph_post(http, endpoints, &edge, &[("upload_phase", "start")], token).await?;
+            let id = body
+                .get("video_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| PublishError::Transient("Facebook did not return a video id".into()))?
+                .to_owned();
+            cp = Checkpoint {
+                video_id: Some(id.clone()),
+                kind: Some(kind),
+                uploaded: false,
+                published: false,
+            };
+            save(sink, Phase::Uploading, &cp)?;
+            sink.progress(10);
+            id
+        }
+    };
+
+    if !cp.uploaded {
+        rupload(
+            http,
+            endpoints,
+            &format!("video-upload/{GRAPH_VERSION}/{id}"),
+            token,
+            input.path,
+        )
+        .await?;
+        cp.uploaded = true;
+        save(sink, Phase::RemoteProcessing, &cp)?;
+        sink.progress(70);
+    }
+
+    if !(resumed_after_upload && already_published(http, endpoints, token, &id).await?) {
+        let mut form = vec![
+            ("upload_phase", "finish"),
+            ("video_id", id.as_str()),
+            ("description", input.description),
+        ];
+        match kind {
+            Kind::Reel => form.push(("video_state", "PUBLISHED")),
+            Kind::Video => {
+                form.push(("published", "true"));
+                if let Some(title) = input.title.filter(|t| !t.trim().is_empty()) {
+                    form.push(("title", title));
+                }
+            }
+        }
+        let body = graph_post(http, endpoints, &edge, &form, token).await?;
+        if body.get("success").and_then(Value::as_bool) == Some(false) {
+            return Err(PublishError::Transient(
+                "Facebook did not confirm the post. Retry.".into(),
+            ));
+        }
+    }
+    cp.published = true;
+    save(sink, Phase::Publishing, &cp)?;
+    sink.progress(100);
+    Ok(Published {
+        url: url_for(kind, input.page_id, &id),
+        video_id: id,
+    })
 }
 
 #[cfg(test)]
