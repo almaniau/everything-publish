@@ -100,8 +100,30 @@ pub fn redirect_uri(port: u16) -> String {
 
 /// Map a Graph API error response to a retry decision. Messages are Meta's own, truncated.
 pub fn graph_error(status: StatusCode, body: &Value) -> PublishError {
-    let _ = (status, body);
-    todo!("graph_error")
+    let err = body.get("error");
+    let int = |k: &str| err.and_then(|e| e.get(k)).and_then(Value::as_i64);
+    let message: String = err
+        .and_then(|e| e.get("error_user_msg").or_else(|| e.get("message")))
+        .and_then(Value::as_str)
+        .unwrap_or("no details")
+        .chars()
+        .take(200)
+        .collect();
+    match (int("code"), int("error_subcode")) {
+        (Some(190 | 102), _) => PublishError::NeedsReauth,
+        (Some(9), Some(2_207_042)) | (_, Some(2_207_042)) => PublishError::QuotaExhausted(
+            "Instagram's limit of API posts in 24 hours is used up. Retry once the oldest of those posts is a day old."
+                .into(),
+        ),
+        (Some(4 | 17 | 32 | 613), _) => PublishError::RateLimited { retry_after_secs: None },
+        _ if status == StatusCode::UNAUTHORIZED => PublishError::NeedsReauth,
+        _ if status.is_server_error() => PublishError::Transient(format!("Meta answered {status}: {message}")),
+        (Some(_), _) => PublishError::Validation(format!("Meta rejected the post: {message}")),
+        (None, _) if status.is_client_error() => {
+            PublishError::Validation(format!("Meta rejected the post ({status})."))
+        }
+        (None, _) => PublishError::Transient(format!("Meta answered {status}.")),
+    }
 }
 
 #[cfg(test)]

@@ -89,8 +89,10 @@ impl PlatformId {
     /// The platform whose developer credential signs this platform in. Instagram signs in
     /// through the same Meta app (Facebook Login) as Facebook Pages.
     pub fn credential_platform(self) -> PlatformId {
-        let _ = self;
-        todo!("credential_platform")
+        match self {
+            PlatformId::Instagram => PlatformId::FacebookPage,
+            other => other,
+        }
     }
 }
 

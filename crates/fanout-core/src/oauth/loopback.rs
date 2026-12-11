@@ -1,6 +1,6 @@
 //! Loopback redirect listener (RFC 8252 section 7.3), hardened per PLAN.md section 7.2:
-//! binds 127.0.0.1 only, exact `/callback` path, `Host` must be `127.0.0.1:<port>` (DNS
-//! rebinding defense), first request with a valid `state` wins and the listener closes
+//! binds 127.0.0.1 only, exact `/callback` path, `Host` must be `127.0.0.1:<port>` (or
+//! `localhost:<port>` when the redirect URI names localhost; DNS rebinding defense), first request with a valid `state` wins and the listener closes
 //! (no replay), overall timeout, bad requests counted and capped, and a static response
 //! page that reflects nothing and is never cached.
 
@@ -89,16 +89,16 @@ pub struct CallbackParams {
 pub struct LoopbackListener {
     listener: TcpListener,
     port: u16,
+    host: LoopbackHost,
 }
 
 impl LoopbackListener {
     /// Bind with a `localhost` or `127.0.0.1` redirect URI.
-    pub async fn bind_named(port: RedirectPort, host: LoopbackHost) -> Result<Self, LoopbackError> {
-        let _ = (port, host);
-        todo!("bind_named")
+    pub async fn bind(port: RedirectPort) -> Result<Self, LoopbackError> {
+        Self::bind_named(port, LoopbackHost::Ip).await
     }
 
-    pub async fn bind(port: RedirectPort) -> Result<Self, LoopbackError> {
+    pub async fn bind_named(port: RedirectPort, host: LoopbackHost) -> Result<Self, LoopbackError> {
         let requested = match port {
             RedirectPort::Random => 0,
             RedirectPort::Fixed(n) => n,
@@ -114,7 +114,7 @@ impl LoopbackListener {
             .local_addr()
             .map_err(|e| LoopbackError::Bind(e.to_string()))?
             .port();
-        Ok(Self { listener, port })
+        Ok(Self { listener, port, host })
     }
 
     pub fn port(&self) -> u16 {
@@ -126,7 +126,7 @@ impl LoopbackListener {
     }
 
     pub fn redirect_uri(&self) -> String {
-        format!("http://127.0.0.1:{}{CALLBACK_PATH}", self.port)
+        format!("http://{}:{}{CALLBACK_PATH}", self.host.as_str(), self.port)
     }
 
     /// Wait for the first request carrying the expected `state`. Consumes the listener, so
@@ -140,7 +140,7 @@ impl LoopbackListener {
         cfg: &LoopbackConfig,
         cancel: CancellationToken,
     ) -> Result<CallbackParams, LoopbackError> {
-        let host = format!("127.0.0.1:{}", self.port);
+        let host = format!("{}:{}", self.host.as_str(), self.port);
         let (tx, mut rx) = mpsc::channel::<(TcpStream, Parsed)>(MAX_CONNECTIONS);
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let mut readers = JoinSet::new();

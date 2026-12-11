@@ -52,6 +52,12 @@ fn validate(new: &NewClientCredential) -> CoreResult<Validated> {
             "{p} has no free API; it is supported through Assisted Manual mode only"
         )));
     }
+    if p.credential_platform() != p {
+        return Err(invalid(format!(
+            "{p} signs in with your Meta app: add the Meta App ID and secret under {} instead",
+            p.credential_platform()
+        )));
+    }
     if !p.requires_client_id() && !p.requires_instance_url() {
         return Err(invalid(format!("{p} needs no developer credentials")));
     }

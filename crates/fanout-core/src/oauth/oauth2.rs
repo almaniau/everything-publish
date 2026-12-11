@@ -108,6 +108,18 @@ async fn token_request(
     let status = resp.status();
     let body = read_json(resp).await?;
     if !status.is_success() {
+        // Meta (Graph API) sends an error object instead of an RFC 6749 error string.
+        if let Some(err) = body.get("error").filter(|e| e.is_object()) {
+            let code = err.get("code").and_then(serde_json::Value::as_i64).unwrap_or_default();
+            return Err(match code {
+                1 | 101 => AuthError::Invalid(format!(
+                    "{} rejected the app ID or secret. Check them in Settings.",
+                    provider.name
+                )),
+                100 | 190 => AuthError::InvalidGrant,
+                _ => AuthError::Protocol(format!("token endpoint returned {status} (error {code})")),
+            });
+        }
         let code = body.get("error").and_then(|e| e.as_str()).unwrap_or_default();
         return Err(match code {
             "invalid_grant" => AuthError::InvalidGrant,
@@ -179,7 +191,8 @@ pub async fn revoke(http: &Client, provider: &Provider, token: &SecretString) ->
     }
 }
 
-/// Full interactive sign-in: loopback listener on a random port, system browser, code exchange.
+/// Full interactive sign-in: loopback listener on the provider's port (random or fixed),
+/// system browser, code exchange.
 pub async fn authorize(
     http: &Client,
     provider: &Provider,
@@ -188,7 +201,7 @@ pub async fn authorize(
     loopback: &LoopbackConfig,
     cancel: CancellationToken,
 ) -> Result<TokenSet, AuthError> {
-    let listener = LoopbackListener::bind(RedirectPort::Random).await?;
+    let listener = LoopbackListener::bind_named(provider.redirect_port, provider.redirect_host).await?;
     let pending = authorization_request(provider, client, &listener.redirect_uri());
     let url = check_authorization_url(pending.url.as_str(), provider.allow_insecure)
         .map_err(|e| AuthError::Invalid(e.to_string()))?;

@@ -64,7 +64,7 @@ fn validate(db: &Db, new: &NewAccount) -> CoreResult<()> {
         None => Ok(()),
         Some(cid) => {
             let cred = credentials::get(db, cid)?;
-            if cred.platform != p {
+            if cred.platform != p.credential_platform() {
                 return Err(CoreError::Invalid(format!(
                     "credential is for {}, not {p}",
                     cred.platform
