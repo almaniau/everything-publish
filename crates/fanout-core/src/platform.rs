@@ -85,6 +85,13 @@ impl PlatformId {
     pub fn is_manual_only(self) -> bool {
         self == PlatformId::X
     }
+
+    /// The platform whose developer credential signs this platform in. Instagram signs in
+    /// through the same Meta app (Facebook Login) as Facebook Pages.
+    pub fn credential_platform(self) -> PlatformId {
+        let _ = self;
+        todo!("credential_platform")
+    }
 }
 
 impl fmt::Display for PlatformId {
@@ -130,6 +137,14 @@ impl FromStr for RedirectMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instagram_signs_in_through_the_meta_credential() {
+        assert_eq!(PlatformId::Instagram.credential_platform(), PlatformId::FacebookPage);
+        for p in PlatformId::ALL.into_iter().filter(|p| *p != PlatformId::Instagram) {
+            assert_eq!(p.credential_platform(), p);
+        }
+    }
 
     #[test]
     fn string_round_trip_for_every_platform() {

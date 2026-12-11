@@ -58,11 +58,12 @@ pub mod testing {
             use std::io::{Read, Write};
             self.opened.lock().unwrap().push(url.clone());
             let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
-            let port = Url::parse(&q["redirect_uri"]).unwrap().port().unwrap();
+            let redirect = Url::parse(&q["redirect_uri"]).unwrap();
+            let (port, host) = (redirect.port().unwrap(), redirect.host_str().unwrap().to_owned());
             let target = format!("/callback?code={}&state={}", self.code, q["state"]);
             std::thread::spawn(move || {
                 let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-                write!(s, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+                write!(s, "GET {target} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").unwrap();
                 let mut out = String::new();
                 let _ = s.read_to_string(&mut out);
             });

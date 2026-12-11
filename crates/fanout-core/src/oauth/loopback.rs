@@ -27,6 +27,25 @@ pub enum RedirectPort {
     Fixed(u16),
 }
 
+/// The host name in the redirect URI. The listener always binds 127.0.0.1; `Localhost` is for
+/// platforms that only accept `http://localhost` redirects (Meta in Development mode). The
+/// browser's `Host` header must match the name used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoopbackHost {
+    #[default]
+    Ip,
+    Localhost,
+}
+
+impl LoopbackHost {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoopbackHost::Ip => "127.0.0.1",
+            LoopbackHost::Localhost => "localhost",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LoopbackConfig {
     pub timeout: Duration,
@@ -73,6 +92,12 @@ pub struct LoopbackListener {
 }
 
 impl LoopbackListener {
+    /// Bind with a `localhost` or `127.0.0.1` redirect URI.
+    pub async fn bind_named(port: RedirectPort, host: LoopbackHost) -> Result<Self, LoopbackError> {
+        let _ = (port, host);
+        todo!("bind_named")
+    }
+
     pub async fn bind(port: RedirectPort) -> Result<Self, LoopbackError> {
         let requested = match port {
             RedirectPort::Random => 0,
@@ -362,6 +387,29 @@ mod tests {
         assert_eq!(l.local_addr().ip(), Ipv4Addr::LOCALHOST);
         assert_ne!(l.port(), 0);
         assert_eq!(l.redirect_uri(), format!("http://127.0.0.1:{}/callback", l.port()));
+    }
+
+    #[tokio::test]
+    async fn localhost_redirects_accept_only_the_localhost_host() {
+        let l = LoopbackListener::bind_named(RedirectPort::Random, LoopbackHost::Localhost)
+            .await
+            .unwrap();
+        let port = l.port();
+        assert_eq!(l.local_addr().ip(), Ipv4Addr::LOCALHOST, "still binds 127.0.0.1 only");
+        assert_eq!(l.redirect_uri(), format!("http://localhost:{port}/callback"));
+        let state = Arc::new(ExpectedState::generate());
+        let st = state.clone();
+        let task = tokio::spawn(async move { l.wait(&st, &quick(), CancellationToken::new()).await });
+        let target = format!("/callback?code=c&state={}", state.value());
+        let wrong = raw(port, &get(port, &target)).await;
+        assert!(wrong.starts_with("HTTP/1.1 400"), "{wrong}");
+        let ok = raw(
+            port,
+            &format!("GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"),
+        )
+        .await;
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert_eq!(task.await.unwrap().unwrap().code.expose(), "c");
     }
 
     #[tokio::test]

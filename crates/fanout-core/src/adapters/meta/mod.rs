@@ -1,0 +1,172 @@
+//! Meta: Facebook Pages and Instagram (Business/Creator) Reels through the Graph API, with the
+//! user's own Meta app (Facebook Login for Business, Development mode).
+//!
+//! - `auth`: one sign-in (fixed `localhost` loopback port, PKCE), long-lived user token, Page
+//!   tokens, linked Instagram accounts; disconnect revokes the app's permissions.
+
+pub mod auth;
+
+use reqwest::StatusCode;
+use serde_json::Value;
+use url::Url;
+
+use super::PublishError;
+use crate::oauth::loopback::{LoopbackHost, RedirectPort};
+use crate::oauth::oauth2::Provider;
+
+/// Graph API version. v24.0 expired on 2026-10-06; v26.0 shipped 2026-07-29.
+pub const GRAPH_VERSION: &str = "v26.0";
+
+/// Default fixed loopback port. The redirect URI must be registered exactly in the Meta app.
+pub const DEFAULT_REDIRECT_PORT: u16 = 53682;
+
+/// Least privilege for posting to Pages the user manages and to their linked Instagram.
+pub const SCOPES: [&str; 5] = [
+    "pages_show_list",
+    "pages_read_engagement",
+    "pages_manage_posts",
+    "instagram_basic",
+    "instagram_content_publish",
+];
+
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    /// Login dialog, e.g. `https://www.facebook.com/v26.0/dialog/oauth`.
+    pub auth: Url,
+    /// Graph API base with a trailing slash, e.g. `https://graph.facebook.com/v26.0/`.
+    pub graph: Url,
+    /// Upload host base with a trailing slash, `https://rupload.facebook.com/`.
+    pub rupload: Url,
+    /// Permits `http://127.0.0.1` for tests against a mock server. Never set in the app.
+    pub allow_insecure: bool,
+}
+
+#[allow(clippy::expect_used)]
+fn url(s: &str) -> Url {
+    Url::parse(s).expect("valid built-in URL")
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Self {
+            auth: url(&format!("https://www.facebook.com/{GRAPH_VERSION}/dialog/oauth")),
+            graph: url(&format!("https://graph.facebook.com/{GRAPH_VERSION}/")),
+            rupload: url("https://rupload.facebook.com/"),
+            allow_insecure: false,
+        }
+    }
+}
+
+impl Endpoints {
+    /// All endpoints on one mock server (tests).
+    pub fn local(base: &str) -> Self {
+        Self {
+            auth: url(&format!("{base}/dialog/oauth")),
+            graph: url(&format!("{base}/graph/")),
+            rupload: url(&format!("{base}/rupload/")),
+            allow_insecure: true,
+        }
+    }
+
+    /// A Graph API URL for a relative path such as `me/accounts`.
+    pub fn graph_url(&self, path: &str) -> Result<Url, PublishError> {
+        self.graph
+            .join(path)
+            .map_err(|_| PublishError::Validation(format!("bad Graph API path {path}")))
+    }
+
+    pub fn provider(&self, port: u16) -> Provider {
+        Provider {
+            name: "Meta",
+            auth_url: self.auth.clone(),
+            token_url: self
+                .graph
+                .join("oauth/access_token")
+                .unwrap_or_else(|_| self.graph.clone()),
+            revoke_url: None,
+            scopes: SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+            extra_auth_params: Vec::new(),
+            allow_insecure: self.allow_insecure,
+            redirect_port: RedirectPort::Fixed(port),
+            redirect_host: LoopbackHost::Localhost,
+        }
+    }
+}
+
+/// The redirect URI to register in the Meta app for `port`.
+pub fn redirect_uri(port: u16) -> String {
+    format!("http://localhost:{port}/callback")
+}
+
+/// Map a Graph API error response to a retry decision. Messages are Meta's own, truncated.
+pub fn graph_error(status: StatusCode, body: &Value) -> PublishError {
+    let _ = (status, body);
+    todo!("graph_error")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn provider_uses_the_fixed_localhost_redirect_and_page_scopes() {
+        let p = Endpoints::default().provider(DEFAULT_REDIRECT_PORT);
+        assert_eq!(p.redirect_port, RedirectPort::Fixed(53682));
+        assert_eq!(p.redirect_host, LoopbackHost::Localhost);
+        assert_eq!(p.auth_url.host_str(), Some("www.facebook.com"));
+        assert!(p.auth_url.path().contains(GRAPH_VERSION));
+        assert_eq!(
+            p.token_url.as_str(),
+            "https://graph.facebook.com/v26.0/oauth/access_token"
+        );
+        assert!(p.scopes.contains(&"instagram_content_publish".to_owned()));
+        assert!(p.scopes.contains(&"pages_manage_posts".to_owned()));
+        assert!(!p.scopes.iter().any(|s| s == "business_management"));
+        assert!(!p.allow_insecure);
+        assert_eq!(redirect_uri(53682), "http://localhost:53682/callback");
+    }
+
+    fn err(code: i64, subcode: Option<i64>, message: &str) -> Value {
+        json!({"error": {"message": message, "type": "OAuthException", "code": code, "error_subcode": subcode}})
+    }
+
+    #[test]
+    fn graph_errors_map_to_retry_decisions() {
+        let bad = StatusCode::BAD_REQUEST;
+        assert_eq!(graph_error(bad, &err(190, None, "expired")), PublishError::NeedsReauth);
+        assert_eq!(graph_error(bad, &err(102, None, "session")), PublishError::NeedsReauth);
+        for code in [4, 17, 32, 613] {
+            assert!(
+                matches!(
+                    graph_error(bad, &err(code, None, "slow down")),
+                    PublishError::RateLimited { .. }
+                ),
+                "{code}"
+            );
+        }
+        match graph_error(bad, &err(9, Some(2_207_042), "limit")) {
+            PublishError::QuotaExhausted(m) => assert!(m.contains("24 hours"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        match graph_error(bad, &err(100, None, &"Bad caption ".repeat(50))) {
+            PublishError::Validation(m) => {
+                assert!(m.starts_with("Meta rejected the post: Bad caption"), "{m}");
+                assert!(m.chars().count() <= 230, "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            graph_error(StatusCode::BAD_GATEWAY, &json!({})),
+            PublishError::Transient(_)
+        ));
+        assert!(matches!(
+            graph_error(StatusCode::INTERNAL_SERVER_ERROR, &err(2, None, "unexpected")),
+            PublishError::Transient(_)
+        ));
+        assert_eq!(
+            graph_error(StatusCode::UNAUTHORIZED, &json!({})),
+            PublishError::NeedsReauth
+        );
+    }
+}

@@ -11,7 +11,7 @@ use url::Url;
 use super::atproto::AuthError;
 use super::browser::{check_authorization_url, Browser};
 use super::http::read_json;
-use super::loopback::{CancellationToken, LoopbackConfig, LoopbackListener, RedirectPort};
+use super::loopback::{CancellationToken, LoopbackConfig, LoopbackHost, LoopbackListener, RedirectPort};
 use super::pkce::{Pkce, METHOD};
 use super::state::ExpectedState;
 use crate::secrets::SecretString;
@@ -28,6 +28,10 @@ pub struct Provider {
     pub extra_auth_params: Vec<(String, String)>,
     /// Permits `http://127.0.0.1` endpoints for tests. Never set in the app.
     pub allow_insecure: bool,
+    /// Random port (RFC 8252) or a fixed port registered with the provider.
+    pub redirect_port: RedirectPort,
+    /// `127.0.0.1` or `localhost` in the redirect URI.
+    pub redirect_host: LoopbackHost,
 }
 
 /// The user's registered developer app.
@@ -211,6 +215,8 @@ pub mod testing {
             scopes: vec!["scope.a".into(), "scope.b".into()],
             extra_auth_params: vec![("access_type".into(), "offline".into())],
             allow_insecure: true,
+            redirect_port: RedirectPort::Random,
+            redirect_host: LoopbackHost::Ip,
         }
     }
 
@@ -324,6 +330,67 @@ mod tests {
             .await;
         let r = refresh(&http_client(), &p, &client(), &SecretString::new("old")).await;
         assert!(matches!(r, Err(AuthError::Protocol(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn meta_style_error_objects_map_to_actionable_errors() {
+        let server = MockServer::start().await;
+        let p = provider(&server.uri());
+        Mock::given(path("/token"))
+            .and(body_string_contains("code=bad"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+                "message": "Invalid verification code format.", "type": "OAuthException", "code": 100
+            }})))
+            .mount(&server)
+            .await;
+        Mock::given(path("/token"))
+            .and(body_string_contains("code=client"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+                "message": "Error validating client secret.", "type": "OAuthException", "code": 1
+            }})))
+            .mount(&server)
+            .await;
+        let pending = authorization_request(&p, &client(), "http://localhost:1/callback");
+        let r = exchange_code(&http_client(), &p, &client(), &pending, &SecretString::new("bad")).await;
+        assert!(matches!(r, Err(AuthError::InvalidGrant)), "{r:?}");
+        let r = exchange_code(&http_client(), &p, &client(), &pending, &SecretString::new("client")).await;
+        match r {
+            Err(AuthError::Invalid(m)) => assert!(m.contains("Settings"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn authorize_uses_the_providers_fixed_port_and_localhost() {
+        let server = MockServer::start().await;
+        let port = {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let p = Provider {
+            redirect_port: RedirectPort::Fixed(port),
+            redirect_host: LoopbackHost::Localhost,
+            ..provider(&server.uri())
+        };
+        Mock::given(path("/token"))
+            .and(body_string_contains("redirect_uri=http%3A%2F%2Flocalhost%3A"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"access_token": "acc"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let browser = CallbackBrowser::new("c");
+        let cfg = LoopbackConfig {
+            timeout: Duration::from_secs(10),
+            ..LoopbackConfig::default()
+        };
+        authorize(&http_client(), &p, &client(), &browser, &cfg, CancellationToken::new())
+            .await
+            .unwrap();
+        let opened = browser.opened.lock().unwrap();
+        assert_eq!(
+            query(&opened[0])["redirect_uri"],
+            format!("http://localhost:{port}/callback")
+        );
     }
 
     #[tokio::test]

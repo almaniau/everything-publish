@@ -261,6 +261,19 @@ mod tests {
     }
 
     #[test]
+    fn instagram_uses_the_meta_credential_not_its_own() {
+        let (mut db, secrets) = setup();
+        let new = NewClientCredential {
+            platform: PlatformId::Instagram,
+            redirect_mode: None,
+            redirect_port: Some(53682),
+            ..yt(Some("s"))
+        };
+        let e = create(&mut db, &secrets, new).unwrap_err();
+        assert!(e.to_string().contains("Meta"), "{e}");
+    }
+
+    #[test]
     fn create_stores_secret_in_keychain_and_only_a_ref_in_sqlite() {
         let (mut db, secrets) = setup();
         let c = create(&mut db, &secrets, yt(Some("GOCSPX-topsecret"))).expect("create");

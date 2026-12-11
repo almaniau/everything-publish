@@ -365,6 +365,49 @@ mod tests {
     }
 
     #[test]
+    fn instagram_accounts_use_the_meta_credential() {
+        let (mut db, secrets) = setup();
+        let meta = credentials::create(
+            &mut db,
+            &secrets,
+            NewClientCredential {
+                platform: PlatformId::FacebookPage,
+                client_id: "1234567890".into(),
+                client_secret: Some(SecretString::new("s")),
+                redirect_mode: None,
+                redirect_port: Some(53682),
+                instance_url: None,
+            },
+        )
+        .unwrap();
+        let ig = |credential_id| NewAccount {
+            platform: PlatformId::Instagram,
+            credential_id: Some(credential_id),
+            remote_account_id: "IG1".into(),
+            handle: "me.reels".into(),
+            server_url: None,
+            ..bsky("x")
+        };
+        let a = upsert_connected(&mut db, &secrets, ig(meta.id), &tokens("page", None)).unwrap();
+        assert_eq!(a.platform, PlatformId::Instagram);
+        assert_eq!(a.credential_id, Some(meta.id));
+        let yt = credentials::create(
+            &mut db,
+            &secrets,
+            NewClientCredential {
+                platform: PlatformId::Youtube,
+                client_id: "1.apps.googleusercontent.com".into(),
+                client_secret: Some(SecretString::new("s")),
+                redirect_mode: None,
+                redirect_port: None,
+                instance_url: None,
+            },
+        )
+        .unwrap();
+        assert!(upsert_connected(&mut db, &secrets, ig(yt.id), &tokens("page", None)).is_err());
+    }
+
+    #[test]
     fn connect_stores_tokens_in_keychain_only() {
         let (mut db, secrets) = setup();
         let a = upsert_connected(

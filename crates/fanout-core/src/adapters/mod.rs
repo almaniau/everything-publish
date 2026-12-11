@@ -1,6 +1,7 @@
 //! Platform adapters: one module per platform, dispatched by `registry`.
 
 pub mod bluesky;
+pub mod meta;
 pub mod registry;
 pub mod youtube;
 
