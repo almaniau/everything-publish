@@ -168,12 +168,21 @@ impl KeychainSecretStore {
 impl SecretStore for KeychainSecretStore {
     fn set(&self, key: &SecretKey, value: &SecretString) -> Result<(), SecretError> {
         validate_secret(value)?;
-        self.entry(key)?.set_password(value.expose()).map_err(backend_error)
+        // Raw UTF-8 bytes, not `set_password`: the Windows store widens passwords
+        // to UTF-16, which halves the 2,560-byte Credential Manager limit.
+        self.entry(key)?
+            .set_secret(value.expose().as_bytes())
+            .map_err(backend_error)
     }
 
     fn get(&self, key: &SecretKey) -> Result<Option<SecretString>, SecretError> {
-        match self.entry(key)?.get_password() {
-            Ok(v) => Ok(Some(SecretString::new(v))),
+        match self.entry(key)?.get_secret() {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(|v| Some(SecretString::new(v)))
+                .map_err(|e| {
+                    drop(Zeroizing::new(e.into_bytes()));
+                    SecretError::Backend("stored secret is not valid UTF-8".into())
+                }),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(backend_error(e)),
         }
