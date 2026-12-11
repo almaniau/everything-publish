@@ -1,16 +1,26 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["nsis"],
-    "externalBin": ["binaries/ffmpeg", "binaries/ffprobe"],
+    "targets": [
+      "nsis"
+    ],
+    "externalBin": [
+      "binaries/ffmpeg",
+      "binaries/ffprobe"
+    ],
     "resources": {
       "binaries/FFMPEG-LICENSE.txt": "licenses/FFMPEG-LICENSE.txt",
       "binaries/FFMPEG-SOURCE.txt": "licenses/FFMPEG-SOURCE.txt",
-      "binaries/FFMPEG-BUILD.txt": "licenses/FFMPEG-BUILD.txt"
+      "binaries/FFMPEG-BUILD.txt": "licenses/FFMPEG-BUILD.txt",
+      "../LICENSE": "licenses/FANOUT-LICENSE.txt"
     },
     "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installMode": "currentUser" }
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   }
 }
