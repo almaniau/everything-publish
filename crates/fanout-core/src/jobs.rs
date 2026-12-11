@@ -81,11 +81,38 @@ pub fn can_transition(from: JobStatus, to: JobStatus) -> bool {
     )
 }
 
-/// Per-job text resolved at compose time.
+/// Who can see a published video, on platforms that support it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Privacy {
+    Public,
+    Unlisted,
+    Private,
+}
+
+impl Privacy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Privacy::Public => "public",
+            Privacy::Unlisted => "unlisted",
+            Privacy::Private => "private",
+        }
+    }
+}
+
+/// Per-job text and options resolved at compose time. Fields a platform does not use are
+/// ignored by its adapter; new fields default so older rows still parse.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedMetadata {
+    /// Post text (Bluesky) or video description (YouTube).
     pub text: String,
     pub alt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<Privacy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_for_kids: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -458,6 +485,7 @@ mod tests {
         ResolvedMetadata {
             text: text.into(),
             alt: None,
+            ..Default::default()
         }
     }
 
@@ -525,6 +553,7 @@ mod tests {
                 ResolvedMetadata {
                     text: "two".into(),
                     alt: Some("alt".into()),
+                    ..Default::default()
                 },
             ),
         ];

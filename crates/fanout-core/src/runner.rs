@@ -187,6 +187,7 @@ mod tests {
                 ResolvedMetadata {
                     text: "Hello #fanout".into(),
                     alt: None,
+                    ..Default::default()
                 },
             )],
         )

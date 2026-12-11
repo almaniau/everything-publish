@@ -36,6 +36,40 @@ pub mod testing {
         pub fail: bool,
     }
 
+    /// Plays the user's browser for OAuth2 flows: answers the loopback redirect from the
+    /// authorization URL with `code` and the URL's own `state`.
+    pub struct CallbackBrowser {
+        pub code: String,
+        pub opened: Mutex<Vec<Url>>,
+    }
+
+    impl CallbackBrowser {
+        pub fn new(code: &str) -> Self {
+            Self {
+                code: code.to_owned(),
+                opened: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[allow(clippy::unwrap_used)]
+    impl Browser for CallbackBrowser {
+        fn open(&self, url: &Url) -> Result<(), String> {
+            use std::io::{Read, Write};
+            self.opened.lock().unwrap().push(url.clone());
+            let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+            let port = Url::parse(&q["redirect_uri"]).unwrap().port().unwrap();
+            let target = format!("/callback?code={}&state={}", self.code, q["state"]);
+            std::thread::spawn(move || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                write!(s, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+                let mut out = String::new();
+                let _ = s.read_to_string(&mut out);
+            });
+            Ok(())
+        }
+    }
+
     impl Browser for RecordingBrowser {
         fn open(&self, url: &Url) -> Result<(), String> {
             if self.fail {

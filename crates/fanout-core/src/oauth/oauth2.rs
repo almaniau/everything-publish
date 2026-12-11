@@ -226,11 +226,10 @@ pub mod testing {
 mod tests {
     use super::testing::{client, provider};
     use super::*;
+    use crate::oauth::browser::testing::CallbackBrowser;
     use crate::oauth::http::client as http_client;
     use serde_json::json;
     use std::collections::HashMap;
-    use std::io::{Read, Write};
-    use std::sync::Mutex;
     use std::time::Duration;
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -383,27 +382,6 @@ mod tests {
         assert!(!dbg.contains("canary") && !dbg.contains("shh-client-secret"), "{dbg}");
     }
 
-    /// Plays the browser: answers the loopback with the state from the authorization URL.
-    struct CallbackBrowser {
-        opened: Mutex<Vec<Url>>,
-    }
-
-    impl Browser for CallbackBrowser {
-        fn open(&self, url: &Url) -> Result<(), String> {
-            self.opened.lock().unwrap().push(url.clone());
-            let q = query(url);
-            let port = Url::parse(&q["redirect_uri"]).unwrap().port().unwrap();
-            let target = format!("/callback?code=browser-code&state={}", q["state"]);
-            std::thread::spawn(move || {
-                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-                write!(s, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
-                let mut out = String::new();
-                let _ = s.read_to_string(&mut out);
-            });
-            Ok(())
-        }
-    }
-
     #[tokio::test]
     async fn authorize_round_trips_through_the_browser_and_loopback() {
         let server = MockServer::start().await;
@@ -416,9 +394,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let browser = CallbackBrowser {
-            opened: Mutex::new(Vec::new()),
-        };
+        let browser = CallbackBrowser::new("browser-code");
         let cfg = LoopbackConfig {
             timeout: Duration::from_secs(10),
             ..LoopbackConfig::default()
@@ -438,9 +414,7 @@ mod tests {
             allow_insecure: false,
             ..provider("http://auth.example")
         };
-        let browser = CallbackBrowser {
-            opened: Mutex::new(Vec::new()),
-        };
+        let browser = CallbackBrowser::new("browser-code");
         let r = authorize(
             &http_client(),
             &p,

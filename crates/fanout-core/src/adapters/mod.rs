@@ -1,6 +1,7 @@
-//! Platform adapters. Phase 2 ships Bluesky; the shared trait arrives in Phase 3.
+//! Platform adapters: one module per platform, dispatched by `registry`.
 
 pub mod bluesky;
+pub mod youtube;
 
 /// Normalized publish failure (PLAN.md section 5.3). Decides retry behavior.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -15,6 +16,9 @@ pub enum PublishError {
     Validation(String),
     #[error("The platform could not process the video: {0}")]
     RemoteProcessingFailed(String),
+    /// A daily or per-project quota is used up; the message says when it resets.
+    #[error("{0}")]
+    QuotaExhausted(String),
 }
 
 impl PublishError {
@@ -26,6 +30,7 @@ impl PublishError {
             PublishError::Transient(_) => "transient",
             PublishError::Validation(_) => "validation",
             PublishError::RemoteProcessingFailed(_) => "remote_processing_failed",
+            PublishError::QuotaExhausted(_) => "quota_exhausted",
         }
     }
 }
