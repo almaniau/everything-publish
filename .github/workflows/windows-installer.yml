@@ -1,0 +1,56 @@
+name: windows-installer
+
+on:
+  push:
+    branches: [main, 'phase-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: target/ffmpeg-cache/*.zip
+          key: ffmpeg-${{ hashFiles('scripts/fetch-ffmpeg-windows.sh') }}
+      - run: npm ci
+      - name: FFmpeg sidecars (pinned, SHA-256 verified)
+        shell: bash
+        run: scripts/fetch-ffmpeg-windows.sh
+      - name: Build the NSIS installer (unsigned)
+        run: npm run tauri build
+      - name: Installer size
+        shell: bash
+        run: |
+          f=$(ls target/release/bundle/nsis/*-setup.exe)
+          bytes=$(stat -c %s "$f")
+          echo "Installer: $(basename "$f"), $((bytes / 1048576)) MB"
+          echo "Installer: \`$(basename "$f")\`, $((bytes / 1048576)) MB" >> "$GITHUB_STEP_SUMMARY"
+      - name: Installed-app smoke test
+        shell: pwsh
+        run: |
+          $setup = (Get-Item target/release/bundle/nsis/*-setup.exe).FullName
+          ./scripts/windows-smoke.ps1 -Installer $setup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fanout-windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          retention-days: 14
+          if-no-files-found: error
