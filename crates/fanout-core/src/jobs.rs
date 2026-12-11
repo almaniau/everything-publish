@@ -354,6 +354,13 @@ pub fn mark_published(db: &Db, id: Uuid, remote_id: &str, remote_url: &str) -> C
     )
 }
 
+/// The post went out, but the platform applied a restriction (for example YouTube kept it
+/// private). `code` names the restriction; `message` tells the user what to do.
+pub fn mark_limited(db: &Db, id: Uuid, remote_id: &str, remote_url: &str, code: &str, message: &str) -> CoreResult<()> {
+    let _ = (db, id, remote_id, remote_url, code, message);
+    todo!("mark_limited")
+}
+
 /// Record a failure. `NeedsReauth` parks the job; everything else fails it (automatic
 /// retries with backoff arrive in Phase 4).
 pub fn mark_error(db: &Db, id: Uuid, err: &PublishError) -> CoreResult<JobStatus> {
@@ -624,6 +631,30 @@ mod tests {
         assert!(j.published_at.is_some());
         let statuses: Vec<String> = events(&f.db, job.id).unwrap().into_iter().map(|e| e.0).collect();
         assert_eq!(statuses, ["pending", "processing", "published"]);
+    }
+
+    #[test]
+    fn limited_jobs_keep_their_link_and_explain_the_restriction() {
+        let mut f = fixture(1);
+        let job = one_job(&mut f);
+        claim(&f.db, job.id).unwrap();
+        mark_limited(
+            &f.db,
+            job.id,
+            "vid1",
+            "https://www.youtube.com/shorts/vid1",
+            "private_only",
+            "Kept private.",
+        )
+        .unwrap();
+        let j = get(&f.db, job.id).unwrap();
+        assert_eq!(j.status, JobStatus::Limited);
+        assert!(j.status.is_terminal());
+        assert_eq!(j.remote_url.as_deref(), Some("https://www.youtube.com/shorts/vid1"));
+        assert_eq!(j.error_code.as_deref(), Some("private_only"));
+        assert_eq!(j.error_message.as_deref(), Some("Kept private."));
+        assert_eq!(j.progress_pct, Some(100));
+        assert!(j.published_at.is_some());
     }
 
     #[test]

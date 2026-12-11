@@ -12,7 +12,7 @@ use crate::adapters::bluesky::api::{Api, Endpoints};
 use crate::adapters::bluesky::auth::fresh_session;
 use crate::adapters::bluesky::post;
 use crate::adapters::bluesky::publish::{publish, Checkpoint, PollPolicy, PostInput, Progress};
-use crate::adapters::{Phase, PublishError};
+use crate::adapters::{youtube, Phase, PublishError};
 use crate::db::Db;
 use crate::error::{CoreError, CoreResult};
 use crate::jobs::{self, JobStatus};
@@ -27,6 +27,7 @@ pub struct RunnerCtx {
     pub nonces: Arc<NonceStore>,
     pub endpoints: Endpoints,
     pub poll: PollPolicy,
+    pub youtube: youtube::Endpoints,
 }
 
 fn with_db<T>(ctx: &RunnerCtx, f: impl FnOnce(&Db) -> CoreResult<T>) -> CoreResult<T> {
@@ -207,6 +208,7 @@ mod tests {
                 interval: Duration::from_millis(5),
                 max_wait: Duration::from_secs(2),
             },
+            youtube: youtube::Endpoints::default(),
         };
         Setup {
             w,
@@ -347,5 +349,206 @@ mod tests {
             .await;
         assert_eq!(run_job(&s.ctx, s.job).await.unwrap(), JobStatus::Failed);
         assert_eq!(job(&s).error_code.as_deref(), Some("rate_limited"));
+    }
+
+    mod youtube_jobs {
+        use super::*;
+        use crate::adapters::youtube::auth::{save as yt_save, Channel, Connected};
+        use crate::credentials::{self, NewClientCredential};
+        use crate::jobs::Privacy;
+        use crate::oauth::oauth2::TokenSet;
+        use crate::platform::PlatformId;
+        use crate::secrets::SecretString;
+        use time::OffsetDateTime;
+        use wiremock::matchers::method;
+        use wiremock::MockServer;
+
+        struct Yt {
+            server: MockServer,
+            ctx: RunnerCtx,
+            job: Uuid,
+            _dir: tempfile::TempDir,
+        }
+
+        fn meta(privacy: Privacy, title: Option<&str>) -> ResolvedMetadata {
+            ResolvedMetadata {
+                text: "Description #shorts".into(),
+                alt: None,
+                title: title.map(str::to_owned),
+                privacy: Some(privacy),
+                made_for_kids: Some(false),
+            }
+        }
+
+        async fn yt(meta: ResolvedMetadata) -> Yt {
+            let server = MockServer::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("clip.mp4");
+            std::fs::write(&file, vec![1u8; 256]).unwrap();
+            let mut db = Db::open_in_memory().unwrap();
+            let secrets = Arc::new(MemorySecretStore::new());
+            let credential = credentials::create(
+                &mut db,
+                secrets.as_ref(),
+                NewClientCredential {
+                    platform: PlatformId::Youtube,
+                    client_id: "cid".into(),
+                    client_secret: Some(SecretString::new("cs")),
+                    redirect_mode: None,
+                    redirect_port: None,
+                    instance_url: None,
+                },
+            )
+            .unwrap()
+            .id;
+            let connected = Connected {
+                credential_id: credential,
+                channel: Channel {
+                    id: "UC1".into(),
+                    title: "Chan".into(),
+                    handle: Some("@chan".into()),
+                },
+                tokens: TokenSet {
+                    access: SecretString::new("ya29.a"),
+                    refresh: Some(SecretString::new("1//r")),
+                    expires_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
+                    scope: String::new(),
+                },
+            };
+            let account = yt_save(&mut db, secrets.as_ref(), &connected).unwrap().id;
+            let media = MediaInfo {
+                size_bytes: 256,
+                duration_ms: Some(20_000),
+                container: "mp4".into(),
+                video: Some(VideoStream {
+                    codec: "h264".into(),
+                    width: 1080,
+                    height: 1920,
+                    rotation: 0,
+                    fps: Some(30.0),
+                }),
+                audio: None,
+            };
+            let video = videos::insert(&db, &file, &media).unwrap().id;
+            let job = jobs::create_now(&mut db, video, &[(account, meta)])
+                .unwrap()
+                .remove(0)
+                .id;
+            let ctx = RunnerCtx {
+                db: Arc::new(Mutex::new(db)),
+                secrets,
+                http: client(),
+                nonces: Arc::new(NonceStore::default()),
+                endpoints: Endpoints::default(),
+                poll: PollPolicy::default(),
+                youtube: youtube::Endpoints::local(&server.uri()),
+            };
+            Yt {
+                server,
+                ctx,
+                job,
+                _dir: dir,
+            }
+        }
+
+        async fn mount_upload(y: &Yt, privacy: &str) {
+            Mock::given(method("POST"))
+                .and(path("/upload/youtube/v3/videos"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("location", format!("{}/upload/s1", y.server.uri()).as_str()),
+                )
+                .mount(&y.server)
+                .await;
+            Mock::given(method("PUT"))
+                .and(path("/upload/s1"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"id": "vidA", "status": {"privacyStatus": privacy}})),
+                )
+                .mount(&y.server)
+                .await;
+        }
+
+        fn job(y: &Yt) -> jobs::Job {
+            jobs::get(&y.ctx.db.lock().unwrap(), y.job).unwrap()
+        }
+
+        #[tokio::test]
+        async fn publishes_a_short_and_links_the_shorts_player() {
+            let y = yt(meta(Privacy::Public, Some("My short"))).await;
+            mount_upload(&y, "public").await;
+            assert_eq!(run_job(&y.ctx, y.job).await.unwrap(), JobStatus::Published);
+            let j = job(&y);
+            assert_eq!(j.remote_id.as_deref(), Some("vidA"));
+            assert_eq!(j.remote_url.as_deref(), Some("https://www.youtube.com/shorts/vidA"));
+            let start = y.server.received_requests().await.unwrap().remove(0);
+            let body: serde_json::Value = serde_json::from_slice(&start.body).unwrap();
+            assert_eq!(body["snippet"]["title"], "My short");
+            assert_eq!(body["status"]["privacyStatus"], "public");
+        }
+
+        #[tokio::test]
+        async fn a_video_youtube_kept_private_is_limited_not_published() {
+            let y = yt(meta(Privacy::Public, Some("t"))).await;
+            mount_upload(&y, "private").await;
+            assert_eq!(run_job(&y.ctx, y.job).await.unwrap(), JobStatus::Limited);
+            let j = job(&y);
+            assert_eq!(j.error_code.as_deref(), Some("private_only"));
+            assert!(j.error_message.unwrap().contains("private"));
+            assert!(j.remote_url.is_some());
+        }
+
+        #[tokio::test]
+        async fn a_private_upload_that_was_asked_for_is_published() {
+            let y = yt(meta(Privacy::Private, Some("t"))).await;
+            mount_upload(&y, "private").await;
+            assert_eq!(run_job(&y.ctx, y.job).await.unwrap(), JobStatus::Published);
+        }
+
+        #[tokio::test]
+        async fn missing_title_fails_before_any_network_call() {
+            let y = yt(meta(Privacy::Public, None)).await;
+            assert_eq!(run_job(&y.ctx, y.job).await.unwrap(), JobStatus::Failed);
+            assert_eq!(job(&y).error_code.as_deref(), Some("validation"));
+            assert!(y.server.received_requests().await.unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn quota_exhaustion_fails_with_a_reset_hint() {
+            let y = yt(meta(Privacy::Public, Some("t"))).await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(403)
+                        .set_body_json(json!({"error": {"message": "quota", "errors": [{"reason": "quotaExceeded"}]}})),
+                )
+                .mount(&y.server)
+                .await;
+            assert_eq!(run_job(&y.ctx, y.job).await.unwrap(), JobStatus::Failed);
+            let j = job(&y);
+            assert_eq!(j.error_code.as_deref(), Some("quota_exhausted"));
+            assert!(j.error_message.unwrap().contains("midnight Pacific"));
+        }
+
+        #[tokio::test]
+        async fn a_rejected_token_is_refreshed_once_then_the_upload_resumes() {
+            let y = yt(meta(Privacy::Public, Some("t"))).await;
+            Mock::given(method("POST"))
+                .and(path("/upload/youtube/v3/videos"))
+                .respond_with(ResponseTemplate::new(401))
+                .up_to_n_times(1)
+                .mount(&y.server)
+                .await;
+            Mock::given(path("/token"))
+                .and(body_string_contains("grant_type=refresh_token"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"access_token": "ya29.b", "expires_in": 3600})),
+                )
+                .expect(1)
+                .mount(&y.server)
+                .await;
+            mount_upload(&y, "public").await;
+            assert_eq!(run_job(&y.ctx, y.job).await.unwrap(), JobStatus::Published);
+        }
     }
 }

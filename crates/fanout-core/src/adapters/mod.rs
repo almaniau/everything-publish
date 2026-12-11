@@ -1,6 +1,7 @@
 //! Platform adapters: one module per platform, dispatched by `registry`.
 
 pub mod bluesky;
+pub mod registry;
 pub mod youtube;
 
 /// Normalized publish failure (PLAN.md section 5.3). Decides retry behavior.

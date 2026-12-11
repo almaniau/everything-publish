@@ -151,7 +151,11 @@ pub fn publish_now(state: &AppState, input: PublishInput) -> ApiResult<Vec<Job>>
     if !issues.is_empty() {
         return Err(ApiError::new(ErrorCode::Invalid, issues.join(" ")));
     }
-    let meta = ResolvedMetadata { text: input.text, alt };
+    let meta = ResolvedMetadata {
+        text: input.text,
+        alt,
+        ..Default::default()
+    };
     let targets: Vec<_> = input.account_ids.iter().map(|id| (*id, meta.clone())).collect();
     Ok(jobs::create_now(&mut db, input.video_id, &targets)?)
 }
@@ -186,6 +190,7 @@ pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {
         nonces: state.nonces.clone(),
         endpoints: state.bluesky.clone(),
         poll: state.poll,
+        youtube: state.youtube.clone(),
     })
 }
 
