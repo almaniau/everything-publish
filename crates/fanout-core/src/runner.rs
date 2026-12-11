@@ -1,5 +1,6 @@
 //! Runs one publish job end to end: claim, validate, fresh session, checkpointed publish,
-//! and result bookkeeping. Dispatches on the job's platform (Bluesky, YouTube).
+//! and result bookkeeping. Dispatches on the job's platform (Bluesky, YouTube,
+//! Instagram, Facebook Page).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -104,6 +105,8 @@ async fn attempt(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Res
     match platform {
         PlatformId::Bluesky => attempt_bluesky(ctx, job, video).await,
         PlatformId::Youtube => attempt_youtube(ctx, job, video).await,
+        PlatformId::Instagram => attempt_instagram(ctx, job, video).await,
+        PlatformId::FacebookPage => attempt_facebook(ctx, job, video).await,
         other => Err(PublishError::Validation(format!(
             "Publishing to {} is not available yet.",
             other.as_str()
@@ -145,6 +148,64 @@ async fn attempt_bluesky(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video
     })
 }
 
+/// The job's saved checkpoint, or a fresh one if none (or an unreadable one) is stored.
+fn saved_checkpoint<T: serde::de::DeserializeOwned + Default>(ctx: &RunnerCtx, job_id: Uuid) -> T {
+    with_db(ctx, |db| jobs::get(db, job_id))
+        .ok()
+        .and_then(|j| serde_json::from_str(&j.checkpoint_json).ok())
+        .unwrap_or_default()
+}
+
+fn account_of(ctx: &RunnerCtx, job: &jobs::Job) -> Result<accounts::ConnectedAccount, PublishError> {
+    with_db(ctx, |db| accounts::get(db, job.account_id)).map_err(|_| PublishError::NeedsReauth)
+}
+
+async fn attempt_instagram(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<Outcome, PublishError> {
+    let token = meta::auth::access(&ctx.db, ctx.secrets.as_ref(), job.account_id)?;
+    let account = account_of(ctx, job)?;
+    let path = PathBuf::from(&video.source_path);
+    let input = meta::instagram::Input {
+        ig_user_id: &account.remote_account_id,
+        username: &account.handle,
+        path: &path,
+        caption: &job.metadata.text,
+        share_to_feed: job.metadata.share_to_feed.unwrap_or(true),
+    };
+    let mut sink = DbProgress {
+        db: ctx.db.clone(),
+        job_id: job.id,
+    };
+    let checkpoint = saved_checkpoint(ctx, job.id);
+    let out = meta::instagram::publish(&ctx.http, &ctx.meta, &token, &input, checkpoint, &ctx.poll, &mut sink).await?;
+    Ok(Outcome::Published {
+        id: out.media_id,
+        url: out.url,
+    })
+}
+
+async fn attempt_facebook(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<Outcome, PublishError> {
+    let token = meta::auth::access(&ctx.db, ctx.secrets.as_ref(), job.account_id)?;
+    let account = account_of(ctx, job)?;
+    let path = PathBuf::from(&video.source_path);
+    let input = meta::facebook::Input {
+        page_id: &account.remote_account_id,
+        path: &path,
+        description: &job.metadata.text,
+        title: job.metadata.title.as_deref(),
+        kind: meta::facebook::kind_for(&video.media_info()),
+    };
+    let mut sink = DbProgress {
+        db: ctx.db.clone(),
+        job_id: job.id,
+    };
+    let checkpoint = saved_checkpoint(ctx, job.id);
+    let out = meta::facebook::publish(&ctx.http, &ctx.meta, &token, &input, checkpoint, &mut sink).await?;
+    Ok(Outcome::Published {
+        id: out.video_id,
+        url: out.url,
+    })
+}
+
 async fn attempt_youtube(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<Outcome, PublishError> {
     let body = youtube::metadata::upload_body(&job.metadata);
     let path = PathBuf::from(&video.source_path);
@@ -159,12 +220,7 @@ async fn attempt_youtube(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video
     };
     let secrets = ctx.secrets.as_ref();
     let fresh = |force| youtube::auth::fresh_access(&ctx.http, &ctx.youtube, &ctx.db, secrets, job.account_id, force);
-    let checkpoint = || -> youtube::upload::Checkpoint {
-        with_db(ctx, |db| jobs::get(db, job.id))
-            .ok()
-            .and_then(|j| serde_json::from_str(&j.checkpoint_json).ok())
-            .unwrap_or_default()
-    };
+    let checkpoint = || -> youtube::upload::Checkpoint { saved_checkpoint(ctx, job.id) };
 
     let access = fresh(false).await?;
     let first = youtube::upload::publish(&ctx.http, &ctx.youtube, &access, &input, checkpoint(), &mut sink).await;
@@ -206,6 +262,16 @@ impl DbProgress {
         if let Ok(db) = self.db.lock() {
             let _ = jobs::set_progress(&db, self.job_id, pct);
         }
+    }
+}
+
+impl meta::Progress for DbProgress {
+    fn checkpoint(&mut self, phase: Phase, cp: &serde_json::Value) -> Result<(), PublishError> {
+        self.save(phase, cp)
+    }
+
+    fn progress(&mut self, pct: u8) {
+        self.set_pct(pct);
     }
 }
 
@@ -838,12 +904,8 @@ mod tests {
             let m = mt(None).await;
             m.ctx.secrets.delete(&SecretKey::AccessToken(m.ig_account)).unwrap();
             assert_eq!(run_job(&m.ctx, m.ig_job).await.unwrap(), JobStatus::NeedsReauth);
-            let db = m.ctx.db.lock().unwrap();
-            assert_eq!(
-                accounts::get(&db, m.ig_account).unwrap().status,
-                AccountStatus::NeedsReauth
-            );
-            drop(db);
+            let status = accounts::get(&m.ctx.db.lock().unwrap(), m.ig_account).unwrap().status;
+            assert_eq!(status, AccountStatus::NeedsReauth);
             assert!(m.server.received_requests().await.unwrap().is_empty());
         }
 
