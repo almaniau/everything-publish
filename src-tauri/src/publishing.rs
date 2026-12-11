@@ -3,7 +3,7 @@
 
 use fanout_core::accounts::{self, ConnectedAccount};
 use fanout_core::adapters::bluesky::{auth as bsky_auth, post};
-use fanout_core::jobs::{self, Job, JobStatus, ResolvedMetadata};
+use fanout_core::jobs::{self, Job, JobStatus, Privacy, ResolvedMetadata};
 use fanout_core::media::locate::{locate, Search, Tool};
 use fanout_core::media::probe;
 use fanout_core::oauth::atproto::AuthError;
@@ -92,6 +92,16 @@ pub async fn connect_bluesky(state: &AppState, browser: &dyn Browser, handle: St
     Ok(bsky_auth::save(&mut db, secrets.as_ref(), &connected)?)
 }
 
+/// Interactive YouTube sign-in with the user's own Google OAuth client (from Settings).
+pub async fn connect_youtube(
+    state: &AppState,
+    browser: &dyn Browser,
+    credential_id: Uuid,
+) -> ApiResult<ConnectedAccount> {
+    let _ = (state, browser, credential_id);
+    todo!("connect_youtube")
+}
+
 pub fn cancel_connect(state: &AppState) {
     if let Ok(mut slot) = state.connect_cancel.lock() {
         if let Some(token) = slot.take() {
@@ -131,6 +141,15 @@ pub struct PublishInput {
     pub account_ids: Vec<Uuid>,
     pub text: String,
     pub alt: Option<String>,
+    /// YouTube title.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// YouTube visibility.
+    #[serde(default)]
+    pub privacy: Option<Privacy>,
+    /// YouTube "made for kids" declaration; required, never defaulted.
+    #[serde(default)]
+    pub made_for_kids: Option<bool>,
 }
 
 /// Validate for every target, then create pending jobs. The caller spawns the runners.
@@ -211,13 +230,21 @@ pub fn resume_jobs(state: &AppState) -> ApiResult<Vec<Uuid>> {
 mod tests {
     use super::*;
     use fanout_core::accounts::{AccountTokens, NewAccount};
+    use fanout_core::adapters::youtube::Endpoints as YoutubeEndpoints;
+    use fanout_core::credentials::{self, NewClientCredential};
     use fanout_core::db::Db;
     use fanout_core::media::probe::{MediaInfo, VideoStream};
+    use fanout_core::oauth::browser::testing::CallbackBrowser;
     use fanout_core::oauth::browser::testing::RecordingBrowser;
+    use fanout_core::secrets::SecretKey;
     use fanout_core::secrets::{MemorySecretStore, SecretStore, SecretString};
     use fanout_core::settings::{AppSettings, FfmpegSource};
+    use serde_json::json;
     use std::path::Path;
     use std::sync::Arc;
+    use std::time::Duration;
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn state() -> AppState {
         let mem: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
@@ -274,7 +301,72 @@ mod tests {
             account_ids,
             text: text.into(),
             alt: None,
+            title: None,
+            privacy: None,
+            made_for_kids: None,
         }
+    }
+
+    fn yt_input(video_id: Uuid, account_ids: Vec<Uuid>, text: &str) -> PublishInput {
+        PublishInput {
+            title: Some("  My short ".into()),
+            privacy: Some(Privacy::Unlisted),
+            made_for_kids: Some(false),
+            ..input(video_id, account_ids, text)
+        }
+    }
+
+    fn account_on(st: &AppState, platform: PlatformId, remote: &str) -> Uuid {
+        let cred = credential_for(st, platform, Some("s"));
+        let mut guard = st.db.lock().unwrap();
+        let secrets = st.secrets.as_ref().unwrap();
+        let new = NewAccount {
+            platform,
+            credential_id: Some(cred),
+            remote_account_id: remote.into(),
+            handle: format!("@{remote}"),
+            display_name: None,
+            server_url: None,
+            scopes_granted: vec![],
+            access_expires_at: None,
+            refresh_expires_at: None,
+        };
+        let tokens = AccountTokens {
+            access: SecretString::new("ya29.access"),
+            refresh: Some(SecretString::new("1//refresh")),
+            dpop_key: None,
+            app_password: None,
+        };
+        accounts::upsert_connected(&mut guard, secrets.as_ref(), new, &tokens)
+            .unwrap()
+            .id
+    }
+
+    fn youtube_credential(st: &AppState, secret: Option<&str>) -> Uuid {
+        credential_for(st, PlatformId::Youtube, secret)
+    }
+
+    /// One credential per platform: reuse it if it already exists.
+    fn credential_for(st: &AppState, platform: PlatformId, secret: Option<&str>) -> Uuid {
+        let mut guard = st.db.lock().unwrap();
+        if let Some(c) = credentials::list(&guard)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.platform == platform)
+        {
+            return c.id;
+        }
+        let new = NewClientCredential {
+            platform,
+            client_id: "123.apps.googleusercontent.com".into(),
+            client_secret: secret.map(SecretString::new),
+            redirect_mode: None,
+            redirect_port: None,
+            instance_url: None,
+        };
+        credentials::create(&mut guard, st.secrets.as_ref().unwrap().as_ref(), new)
+            .unwrap()
+            .id
     }
 
     #[test]
@@ -494,5 +586,153 @@ mod tests {
             jobs::get(&st.db.lock().unwrap(), job.id).unwrap().status,
             JobStatus::Pending
         );
+    }
+
+    #[tokio::test]
+    async fn connect_youtube_fails_closed_without_keychain_and_before_any_browser() {
+        let st = AppState::with_parts(Db::open_in_memory().unwrap(), Err("no secret service".into()));
+        let browser = RecordingBrowser::default();
+        let e = connect_youtube(&st, &browser, Uuid::now_v7()).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::KeychainUnavailable);
+        assert!(browser.opened.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn connect_youtube_needs_saved_google_credentials() {
+        let st = state();
+        let browser = RecordingBrowser::default();
+        let e = connect_youtube(&st, &browser, Uuid::now_v7()).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        assert!(browser.opened.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn connect_youtube_signs_in_and_saves_the_channel() {
+        let server = MockServer::start().await;
+        let mut st = state();
+        st.youtube = YoutubeEndpoints::local(&server.uri());
+        st.loopback.timeout = Duration::from_secs(10);
+        let cred = youtube_credential(&st, Some("gsecret"));
+        Mock::given(path("/token"))
+            .and(body_string_contains("grant_type=authorization_code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "ya29.first", "refresh_token": "1//first", "expires_in": 3599
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/youtube/v3/channels"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "items": [{"id": "UC1", "snippet": {"title": "My Channel", "customUrl": "@mine"}}]
+            })))
+            .mount(&server)
+            .await;
+        let acct = connect_youtube(&st, &CallbackBrowser::new("gcode"), cred)
+            .await
+            .unwrap();
+        assert_eq!(acct.platform, PlatformId::Youtube);
+        assert_eq!(acct.handle, "@mine");
+        assert!(st.connect_cancel.lock().unwrap().is_none());
+        let secrets = st.secrets.as_ref().unwrap();
+        assert_eq!(
+            secrets
+                .get(&SecretKey::RefreshToken(acct.id))
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "1//first"
+        );
+        assert_eq!(list_accounts(&st).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn disconnect_revokes_youtube_tokens_at_google() {
+        let server = MockServer::start().await;
+        let mut st = state();
+        st.youtube = YoutubeEndpoints::local(&server.uri());
+        Mock::given(path("/revoke"))
+            .and(body_string_contains("1%2F%2Frefresh"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let id = account_on(&st, PlatformId::Youtube, "UC1");
+        disconnect_account(&st, id).await.unwrap();
+        assert!(list_accounts(&st).unwrap().is_empty());
+    }
+
+    #[test]
+    fn publish_now_requires_youtube_details() {
+        let st = state();
+        let (a, v) = (account_on(&st, PlatformId::Youtube, "UC1"), video(&st, 20_000));
+        let e = publish_now(&st, input(v, vec![a], "desc")).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid);
+        assert!(e.message.to_lowercase().contains("title"), "{}", e.message);
+        assert!(list_jobs(&st).unwrap().is_empty());
+    }
+
+    #[test]
+    fn publish_now_stores_youtube_details_on_the_job() {
+        let st = state();
+        let (a, v) = (account_on(&st, PlatformId::Youtube, "UC1"), video(&st, 20_000));
+        let job = publish_now(&st, yt_input(v, vec![a], "desc")).unwrap().remove(0);
+        assert_eq!(job.platform, "youtube");
+        assert_eq!(job.metadata.title.as_deref(), Some("My short"));
+        assert_eq!(job.metadata.privacy, Some(Privacy::Unlisted));
+        assert_eq!(job.metadata.made_for_kids, Some(false));
+    }
+
+    #[test]
+    fn publish_now_checks_each_platform_against_its_own_rules() {
+        let st = state();
+        let yt = account_on(&st, PlatformId::Youtube, "UC1");
+        let bsky = account(&st, "did:plc:a");
+        let v = video(&st, 20_000);
+        let long = "x".repeat(301);
+        assert!(publish_now(&st, yt_input(v, vec![yt], &long)).is_ok());
+        let e = publish_now(&st, yt_input(v, vec![yt, bsky], &long)).unwrap_err();
+        assert!(e.message.contains("300"), "{}", e.message);
+        assert_eq!(list_jobs(&st).unwrap().len(), 1, "a rejected batch creates no jobs");
+    }
+
+    #[test]
+    fn publish_now_refuses_platforms_that_cannot_publish_yet() {
+        let st = state();
+        let (a, v) = (account_on(&st, PlatformId::Tiktok, "tt"), video(&st, 20_000));
+        let e = publish_now(&st, yt_input(v, vec![a], "hi")).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid);
+        assert!(e.message.contains("not available yet"), "{}", e.message);
+    }
+
+    #[test]
+    fn post_url_opens_youtube_links_only_for_youtube_jobs() {
+        let st = state();
+        let v = video(&st, 20_000);
+        let yt = account_on(&st, PlatformId::Youtube, "UC1");
+        let bsky = account(&st, "did:plc:a");
+        let finish = |job: Uuid, url: &str, limited: bool| {
+            let guard = st.db.lock().unwrap();
+            jobs::claim(&guard, job).unwrap();
+            if limited {
+                jobs::mark_limited(&guard, job, "vid", url, "private_only", "Kept private.").unwrap();
+            } else {
+                jobs::mark_published(&guard, job, "vid", url).unwrap();
+            }
+        };
+        let short = publish_now(&st, yt_input(v, vec![yt], "d")).unwrap().remove(0).id;
+        finish(short, "https://www.youtube.com/shorts/vid", false);
+        assert_eq!(
+            post_url(&st, short).unwrap().as_str(),
+            "https://www.youtube.com/shorts/vid"
+        );
+        let kept = publish_now(&st, yt_input(v, vec![yt], "d")).unwrap().remove(0).id;
+        finish(kept, "https://www.youtube.com/watch?v=vid", true);
+        assert!(post_url(&st, kept).is_ok(), "limited posts still have a link");
+        let wrong = publish_now(&st, yt_input(v, vec![yt], "d")).unwrap().remove(0).id;
+        finish(wrong, "https://bsky.app/profile/x/post/y", false);
+        assert_eq!(post_url(&st, wrong).unwrap_err().code, ErrorCode::Invalid);
+        let b = publish_now(&st, input(v, vec![bsky], "d")).unwrap().remove(0).id;
+        finish(b, "https://www.youtube.com/shorts/vid", false);
+        assert_eq!(post_url(&st, b).unwrap_err().code, ErrorCode::Invalid);
     }
 }
