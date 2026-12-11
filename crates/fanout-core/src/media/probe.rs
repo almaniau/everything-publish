@@ -290,7 +290,7 @@ mod tests {
         let ok = dir.path().join("clip.MP4");
         std::fs::write(&ok, b"x").unwrap();
         let canonical = validate_source_path(ok.to_str().unwrap()).unwrap();
-        assert_eq!(canonical, ok.canonicalize().unwrap());
+        assert_eq!(canonical, dunce::canonicalize(&ok).unwrap());
 
         let txt = dir.path().join("notes.txt");
         std::fs::write(&txt, b"x").unwrap();

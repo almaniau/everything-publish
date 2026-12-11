@@ -3,7 +3,7 @@
 //!   available   : a working keychain is expected (CI on macOS/Windows, Linux with gnome-keyring)
 //!   unavailable : no keychain service; the store must fail closed
 
-use fanout_core::secrets::{KeychainSecretStore, SecretError, SecretKey, SecretStore, SecretString};
+use fanout_core::secrets::{KeychainSecretStore, SecretError, SecretKey, SecretStore, SecretString, MAX_SECRET_BYTES};
 use uuid::Uuid;
 
 fn mode() -> Option<String> {
@@ -23,8 +23,11 @@ fn real_keychain_round_trip_or_fail_closed() {
             let id = Uuid::now_v7();
             let key = SecretKey::RefreshToken(id);
             assert_eq!(store.get(&key).expect("get"), None);
-            let big = SecretString::new("r".repeat(2048));
-            store.set(&key, &big).expect("set 2 KiB token");
+            // The full documented limit must fit on every OS. Windows Credential
+            // Manager caps the blob at 2,560 bytes, so secrets must not be widened
+            // to UTF-16 on the way in.
+            let big = SecretString::new("r".repeat(MAX_SECRET_BYTES));
+            store.set(&key, &big).expect("set a maximum-size token");
             assert_eq!(store.get(&key).expect("get"), Some(big));
             store.set(&key, &SecretString::new("rotated")).expect("overwrite");
             assert_eq!(
