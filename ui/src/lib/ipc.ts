@@ -163,7 +163,7 @@ export const PRIVACY_OPTIONS = ['public', 'unlisted', 'private'] as const;
 export type Privacy = (typeof PRIVACY_OPTIONS)[number];
 
 /** Platforms Fanout can publish to today (mirrors `adapters::registry::can_publish`). */
-export const PUBLISHABLE: readonly PlatformId[] = ['bluesky', 'youtube'];
+export const PUBLISHABLE: readonly PlatformId[] = ['bluesky', 'youtube', 'facebook_page', 'instagram'];
 
 export interface PublishInput {
   video_id: string;
@@ -174,6 +174,8 @@ export interface PublishInput {
   title: string | null;
   privacy: Privacy | null;
   made_for_kids: boolean | null;
+  /** Instagram only: also show the reel in the profile grid. */
+  share_to_feed: boolean | null;
 }
 
 export interface CredentialInput {
@@ -217,6 +219,8 @@ export const api = {
   listAccounts: () => call('list_accounts', z.array(ConnectedAccountSchema)),
   connectBluesky: (handle: string) => call('connect_bluesky', ConnectedAccountSchema, { handle }),
   connectYoutube: (credentialId: string) => call('connect_youtube', ConnectedAccountSchema, { credentialId }),
+  /** One Meta sign-in saves every granted Facebook Page and the Instagram account linked to each. */
+  connectMeta: (credentialId: string) => call('connect_meta', z.array(ConnectedAccountSchema), { credentialId }),
   cancelConnect: async (): Promise<void> => {
     await call('cancel_connect', z.null());
   },

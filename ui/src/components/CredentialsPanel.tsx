@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { ClientCredential, CredentialInput, PlatformId, PlatformInfo } from '../lib/ipc';
 import { errorMessage } from '../lib/errors';
+import { SIGNS_IN_THROUGH, credentialLabel } from '../lib/text';
 
 export interface CredentialsPanelProps {
   catalog: PlatformInfo[];
@@ -25,7 +26,9 @@ function redirectText(c: ClientCredential): string {
 }
 
 export function CredentialsPanel({ catalog, credentials, keychainAvailable, onCreate, onDelete }: CredentialsPanelProps) {
-  const eligible = catalog.filter((p) => p.requires_client_id || p.requires_instance_url);
+  const eligible = catalog.filter(
+    (p) => (p.requires_client_id || p.requires_instance_url) && SIGNS_IN_THROUGH[p.id] === undefined,
+  );
   const [platform, setPlatform] = useState<PlatformId | undefined>(eligible[0]?.id);
   const [clientId, setClientId] = useState('');
   const [secret, setSecret] = useState('');
@@ -36,7 +39,8 @@ export function CredentialsPanel({ catalog, credentials, keychainAvailable, onCr
   const [confirming, setConfirming] = useState<string | null>(null);
 
   const info = catalog.find((p) => p.id === platform);
-  const labelOf = (id: PlatformId) => catalog.find((p) => p.id === id)?.label ?? id;
+  const labelOf = (id: PlatformId) => credentialLabel(id, catalog.find((p) => p.id === id)?.label ?? id);
+  const isMeta = info?.id === 'facebook_page';
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -80,7 +84,7 @@ export function CredentialsPanel({ catalog, credentials, keychainAvailable, onCr
           <select value={platform} onChange={(e) => setPlatform(e.target.value as PlatformId)}>
             {eligible.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.label}
+                {credentialLabel(p.id, p.label)}
               </option>
             ))}
           </select>
@@ -93,7 +97,7 @@ export function CredentialsPanel({ catalog, credentials, keychainAvailable, onCr
           </div>
         )}
         <label className="field">
-          <span>Client ID</span>
+          <span>{isMeta ? 'App ID' : 'Client ID'}</span>
           <input
             type="text"
             value={clientId}
@@ -103,7 +107,9 @@ export function CredentialsPanel({ catalog, credentials, keychainAvailable, onCr
           />
         </label>
         <label className="field">
-          <span>{info?.requires_client_secret ? 'Client secret' : 'Client secret (optional)'}</span>
+          <span>
+            {isMeta ? 'App secret' : info?.requires_client_secret ? 'Client secret' : 'Client secret (optional)'}
+          </span>
           <input
             type="password"
             value={secret}
@@ -119,7 +125,8 @@ export function CredentialsPanel({ catalog, credentials, keychainAvailable, onCr
               <input type="number" min={1024} max={65535} value={port} onChange={(e) => setPort(e.target.value)} />
             </label>
             <p className="hint">
-              Register this redirect URL in the developer console: <code>{`http://127.0.0.1:${port}/callback`}</code>
+              Register this redirect URL in the developer console:{' '}
+              <code>{`http://${isMeta ? 'localhost' : '127.0.0.1'}:${port}/callback`}</code>
             </p>
           </>
         )}

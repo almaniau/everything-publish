@@ -137,7 +137,8 @@ describe('AccountsPage', () => {
     render(<AccountsPage onOpenSettings={onOpenSettings} />);
     expect(await screen.findByText(/add your google oauth client/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /connect youtube/i })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /open settings/i }));
+    const card = screen.getByRole('heading', { name: 'YouTube' }).closest('article') as HTMLElement;
+    await user.click(within(card).getByRole('button', { name: /open settings/i }));
     expect(onOpenSettings).toHaveBeenCalled();
   });
 

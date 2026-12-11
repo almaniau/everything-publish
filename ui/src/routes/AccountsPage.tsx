@@ -10,7 +10,7 @@ import {
   type KeychainStatus,
   type PlatformInfo,
 } from '../lib/ipc';
-import { formatHandle } from '../lib/text';
+import { accountName, metaRedirect } from '../lib/text';
 
 export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void }) {
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
@@ -42,13 +42,15 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
 
   const label = (id: ConnectedAccount['platform']) => catalog.find((p) => p.id === id)?.label ?? id;
 
-  const run = async (start: () => Promise<ConnectedAccount>) => {
+  const run = async (start: () => Promise<ConnectedAccount | ConnectedAccount[]>) => {
     setError(null);
     setNotice(null);
     setConnecting(true);
     try {
-      const account = await start();
-      setAccounts((prev) => [...prev.filter((a) => a.id !== account.id), account]);
+      const result = await start();
+      const added = Array.isArray(result) ? result : [result];
+      const ids = new Set(added.map((a) => a.id));
+      setAccounts((prev) => [...prev.filter((a) => !ids.has(a.id)), ...added]);
       return true;
     } catch (err) {
       if (err instanceof IpcError && err.code === 'canceled') setNotice(err.message);
@@ -77,6 +79,8 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
   const keychainOk = keychain?.available === true;
   const canConnectBluesky = keychainOk && handle.trim() !== '' && !connecting;
   const youtubeClient = credentials.find((c) => c.platform === 'youtube' && c.has_secret);
+  const metaApp = credentials.find((c) => c.platform === 'facebook_page');
+  const metaClient = metaApp?.has_secret ? metaApp : undefined;
 
   const body = (p: PlatformInfo) => {
     if (p.id === 'bluesky')
@@ -115,6 +119,37 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
           </button>
         </p>
       );
+    if (p.id === 'facebook_page')
+      return metaClient ? (
+        <>
+          <p className="hint">
+            One Meta sign-in connects every Facebook Page you grant, plus the Instagram account linked to each.
+          </p>
+          <button
+            type="button"
+            disabled={!keychainOk || connecting}
+            onClick={() => void run(() => api.connectMeta(metaClient.id))}
+          >
+            Connect Meta
+          </button>
+        </>
+      ) : (
+        <p className="hint">
+          Add your Meta app (App ID and secret) in Settings first, and register{' '}
+          <code>{metaRedirect(metaApp?.redirect_port ?? undefined)}</code> as its redirect URL. The setup guide walks
+          you through it.{' '}
+          <button type="button" onClick={onOpenSettings}>
+            Open Settings
+          </button>
+        </p>
+      );
+    if (p.id === 'instagram')
+      return (
+        <p className="hint">
+          Instagram connects through the Facebook Page it is linked to: use Connect Meta on the Facebook Page card. It
+          needs an Instagram Business or Creator account.
+        </p>
+      );
     if (p.verdict === 'manual_only')
       return <p className="hint">Assisted manual posting is planned: Fanout will prepare the post for you.</p>;
     return <p className="hint">Coming soon.</p>;
@@ -137,13 +172,13 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
             {accounts.map((a) => (
               <li key={a.id} className="row">
                 <span>
-                  <strong>{formatHandle(a.handle)}</strong> <span className="hint">{label(a.platform)}</span>
-                  {a.display_name && <span className="hint"> · {a.display_name}</span>}
+                  <strong>{accountName(a)}</strong> <span className="hint">{label(a.platform)}</span>
+                  {a.display_name && a.display_name !== a.handle && <span className="hint"> · {a.display_name}</span>}
                   {a.status === 'needs_reauth' && <span className="badge badge-warn">Reconnect needed</span>}
                 </span>
                 <button
                   type="button"
-                  aria-label={`Disconnect ${formatHandle(a.handle)}`}
+                  aria-label={`Disconnect ${accountName(a)}`}
                   onClick={() => void disconnect(a.id)}
                 >
                   Disconnect
