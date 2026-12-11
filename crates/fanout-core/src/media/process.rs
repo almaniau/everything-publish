@@ -11,8 +11,11 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A `Command` for `program` that never opens a console window.
 pub fn quiet_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
-    let _ = program;
-    todo!("quiet_command")
+    #[allow(unused_mut)]
+    let mut cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
 }
 
 #[cfg(test)]

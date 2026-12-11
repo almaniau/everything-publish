@@ -67,7 +67,8 @@ pub fn validate_source_path(raw: &str) -> CoreResult<PathBuf> {
             "it is not a supported video type (MP4, MOV, M4V, WebM, MKV, MPEG)",
         ));
     }
-    let canonical = path.canonicalize().map_err(|_| invalid("it does not exist"))?;
+    // `dunce` drops the Windows `\\?\` prefix whenever the plain form means the same file.
+    let canonical = dunce::canonicalize(path).map_err(|_| invalid("it does not exist"))?;
     if !canonical.is_file() {
         return Err(invalid("it is not a regular file"));
     }
@@ -180,7 +181,7 @@ pub fn parse_ffprobe(json: &str, size_bytes: u64) -> CoreResult<MediaInfo> {
 
 pub async fn probe(ffprobe: &Path, path: &Path) -> CoreResult<MediaInfo> {
     let size_bytes = tokio::fs::metadata(path).await?.len();
-    let child = tokio::process::Command::new(ffprobe)
+    let child = super::process::quiet_command(ffprobe)
         .args(ffprobe_args(path))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -374,7 +375,10 @@ mod tests {
             return None;
         }
         let path = std::env::var_os("PATH")?;
-        let found = std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file());
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let found = std::env::split_paths(&path)
+            .map(|d| d.join(&file))
+            .find(|p| p.is_file());
         assert!(found.is_some(), "FANOUT_FFMPEG_TEST=1 but {name} is not on PATH");
         found
     }

@@ -34,8 +34,9 @@ pub struct AppState {
 
 /// The folder Tauri installs `externalBin` sidecars into: the executable's own folder.
 pub fn bundled_dir_for(exe: &Path) -> Option<PathBuf> {
-    let _ = exe;
-    todo!("bundled_dir_for")
+    exe.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf)
 }
 
 impl AppState {
@@ -49,7 +50,9 @@ impl AppState {
                 Err(e.to_string())
             }
         };
-        Ok(Self::with_parts(db, secrets))
+        let mut state = Self::with_parts(db, secrets);
+        state.bundled_dir = std::env::current_exe().ok().as_deref().and_then(bundled_dir_for);
+        Ok(state)
     }
 
     /// State over an explicit database and secret store (tests, tools).
