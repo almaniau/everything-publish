@@ -62,13 +62,17 @@ mod tests {
     }
 
     #[test]
-    fn bluesky_youtube_and_instagram_publish_others_do_not() {
-        for p in [PlatformId::Bluesky, PlatformId::Youtube, PlatformId::Instagram] {
+    fn bluesky_youtube_instagram_and_tiktok_publish_others_do_not() {
+        for p in [
+            PlatformId::Bluesky,
+            PlatformId::Youtube,
+            PlatformId::Instagram,
+            PlatformId::Tiktok,
+        ] {
             assert!(can_publish(p), "{p:?}");
         }
         for p in [
             PlatformId::FacebookPage,
-            PlatformId::Tiktok,
             PlatformId::Linkedin,
             PlatformId::Mastodon,
             PlatformId::X,
@@ -106,6 +110,8 @@ mod tests {
             ..ResolvedMetadata::default()
         };
         assert!(!validate(PlatformId::Instagram, &caption, &media()).is_empty());
+        assert!(!validate(PlatformId::Tiktok, &caption, &media()).is_empty());
+        assert!(validate(PlatformId::Tiktok, &ResolvedMetadata::default(), &media()).is_empty());
     }
 
     #[test]
@@ -119,6 +125,7 @@ mod tests {
         assert_eq!(post_hosts(PlatformId::Bluesky), ["bsky.app"]);
         assert_eq!(post_hosts(PlatformId::Youtube), ["www.youtube.com"]);
         assert_eq!(post_hosts(PlatformId::Instagram), ["www.instagram.com"]);
+        assert_eq!(post_hosts(PlatformId::Tiktok), ["www.tiktok.com"]);
         assert!(post_hosts(PlatformId::FacebookPage).is_empty());
         assert!(post_hosts(PlatformId::X).is_empty());
     }

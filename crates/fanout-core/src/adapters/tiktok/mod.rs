@@ -3,8 +3,12 @@
 //! Fanout sends drafts: the user finishes and posts each one in the TikTok app.
 //!
 //! - `auth`: sign-in (hex PKCE, random loopback port), user lookup, token refresh, revoke.
+//! - `metadata`: length, size, and caption checks.
+//! - `upload`: chunked inbox upload with a saved `publish_id`, then status polling.
 
 pub mod auth;
+pub mod metadata;
+pub mod upload;
 
 use url::Url;
 

@@ -655,6 +655,180 @@ mod tests {
         }
     }
 
+    mod tiktok_jobs {
+        use super::*;
+        use crate::adapters::tiktok::auth::{save as tt_save, Connected, User};
+        use crate::credentials::{self, NewClientCredential};
+        use crate::oauth::oauth2::TokenSet;
+        use crate::platform::PlatformId;
+        use crate::secrets::SecretString;
+        use time::OffsetDateTime;
+        use wiremock::matchers::method;
+        use wiremock::MockServer;
+
+        struct Tt {
+            server: MockServer,
+            ctx: RunnerCtx,
+            job: Uuid,
+            _dir: tempfile::TempDir,
+        }
+
+        async fn tt() -> Tt {
+            let server = MockServer::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("clip.mp4");
+            std::fs::write(&file, vec![1u8; 256]).unwrap();
+            let mut db = Db::open_in_memory().unwrap();
+            let secrets = Arc::new(MemorySecretStore::new());
+            let credential = credentials::create(
+                &mut db,
+                secrets.as_ref(),
+                NewClientCredential {
+                    platform: PlatformId::Tiktok,
+                    client_id: "ck".into(),
+                    client_secret: Some(SecretString::new("cs")),
+                    redirect_mode: None,
+                    redirect_port: None,
+                    instance_url: None,
+                },
+            )
+            .unwrap()
+            .id;
+            let connected = Connected {
+                credential_id: credential,
+                user: User {
+                    open_id: "o-1".into(),
+                    display_name: "Ann".into(),
+                },
+                tokens: TokenSet {
+                    access: SecretString::new("act.a"),
+                    refresh: Some(SecretString::new("rft.a")),
+                    expires_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
+                    scope: "user.info.basic,video.upload".into(),
+                },
+            };
+            let account = tt_save(&mut db, secrets.as_ref(), &connected).unwrap().id;
+            let media = MediaInfo {
+                size_bytes: 256,
+                duration_ms: Some(20_000),
+                container: "mp4".into(),
+                video: Some(VideoStream {
+                    codec: "h264".into(),
+                    width: 1080,
+                    height: 1920,
+                    rotation: 0,
+                    fps: Some(30.0),
+                }),
+                audio: None,
+            };
+            let video = videos::insert(&db, &file, &media).unwrap().id;
+            let meta = ResolvedMetadata {
+                text: "New clip #fyp".into(),
+                ..Default::default()
+            };
+            let job = jobs::create_now(&mut db, video, &[(account, meta)])
+                .unwrap()
+                .remove(0)
+                .id;
+            let ctx = RunnerCtx {
+                db: Arc::new(Mutex::new(db)),
+                secrets,
+                http: client(),
+                nonces: Arc::new(NonceStore::default()),
+                endpoints: Endpoints::default(),
+                poll: PollPolicy::default(),
+                youtube: youtube::Endpoints::default(),
+                tiktok: crate::adapters::tiktok::Endpoints::local(&server.uri()),
+            };
+            Tt {
+                server,
+                ctx,
+                job,
+                _dir: dir,
+            }
+        }
+
+        fn ok(data: serde_json::Value) -> serde_json::Value {
+            json!({"data": data, "error": {"code": "ok", "message": "", "log_id": "l"}})
+        }
+
+        async fn mount_draft(t: &Tt) {
+            Mock::given(method("POST"))
+                .and(path("/v2/post/publish/inbox/video/init/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(ok(json!({
+                    "publish_id": "v_inbox_file~1",
+                    "upload_url": format!("{}/upload/?upload_id=u1", t.server.uri())
+                }))))
+                .mount(&t.server)
+                .await;
+            Mock::given(method("PUT"))
+                .and(path("/upload/"))
+                .respond_with(ResponseTemplate::new(201))
+                .mount(&t.server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v2/post/publish/status/fetch/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(ok(json!({"status": "SEND_TO_USER_INBOX"}))))
+                .mount(&t.server)
+                .await;
+        }
+
+        fn job(t: &Tt) -> jobs::Job {
+            jobs::get(&t.ctx.db.lock().unwrap(), t.job).unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_tiktok_video_lands_in_the_inbox_as_a_draft() {
+            let t = tt().await;
+            mount_draft(&t).await;
+            assert_eq!(run_job(&t.ctx, t.job).await.unwrap(), JobStatus::Limited);
+            let j = job(&t);
+            assert_eq!(j.error_code.as_deref(), Some("draft_inbox"));
+            assert!(j.error_message.unwrap().contains("TikTok"));
+            assert_eq!(j.remote_id.as_deref(), Some("v_inbox_file~1"));
+            assert_eq!(j.remote_url.as_deref(), Some("https://www.tiktok.com/"));
+        }
+
+        #[tokio::test]
+        async fn too_many_waiting_drafts_fails_with_a_hint() {
+            let t = tt().await;
+            Mock::given(method("POST"))
+                .and(path("/v2/post/publish/inbox/video/init/"))
+                .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                    "error": {"code": "spam_risk_too_many_pending_share", "message": "m", "log_id": "l"}
+                })))
+                .mount(&t.server)
+                .await;
+            assert_eq!(run_job(&t.ctx, t.job).await.unwrap(), JobStatus::Failed);
+            let j = job(&t);
+            assert_eq!(j.error_code.as_deref(), Some("quota_exhausted"));
+            assert!(j.error_message.unwrap().contains("TikTok app"));
+        }
+
+        #[tokio::test]
+        async fn a_rejected_token_is_refreshed_once_then_the_draft_is_sent() {
+            let t = tt().await;
+            Mock::given(method("POST"))
+                .and(path("/v2/post/publish/inbox/video/init/"))
+                .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+                    "error": {"code": "access_token_invalid", "message": "m", "log_id": "l"}
+                })))
+                .up_to_n_times(1)
+                .mount(&t.server)
+                .await;
+            Mock::given(path("/v2/oauth/token/"))
+                .and(body_string_contains("grant_type=refresh_token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "access_token": "act.b", "refresh_token": "rft.b", "expires_in": 86400
+                })))
+                .expect(1)
+                .mount(&t.server)
+                .await;
+            mount_draft(&t).await;
+            assert_eq!(run_job(&t.ctx, t.job).await.unwrap(), JobStatus::Limited);
+        }
+    }
+
     mod manual_jobs {
         use super::*;
         use crate::accounts;
