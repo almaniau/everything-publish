@@ -141,10 +141,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn instagram_signs_in_through_the_meta_credential() {
-        assert_eq!(PlatformId::Instagram.credential_platform(), PlatformId::FacebookPage);
-        for p in PlatformId::ALL.into_iter().filter(|p| *p != PlatformId::Instagram) {
-            assert_eq!(p.credential_platform(), p);
+    fn instagram_is_assisted_manual_and_needs_no_developer_app() {
+        let ig = PlatformId::Instagram;
+        assert!(ig.is_manual_only());
+        assert!(!ig.requires_client_id() && !ig.requires_client_secret());
+        assert_eq!(ig.default_redirect_mode(), RedirectMode::None);
+    }
+
+    #[test]
+    fn facebook_pages_are_no_longer_offered() {
+        for p in PlatformId::ALL {
+            assert_eq!(p.is_offered(), p != PlatformId::FacebookPage, "{p}");
         }
     }
 
@@ -177,7 +184,7 @@ mod tests {
         assert_eq!(Tiktok.default_redirect_mode(), RedirectMode::Random);
         assert_eq!(Bluesky.default_redirect_mode(), RedirectMode::Random);
         assert_eq!(FacebookPage.default_redirect_mode(), RedirectMode::Fixed);
-        assert_eq!(Instagram.default_redirect_mode(), RedirectMode::Fixed);
+        assert_eq!(Instagram.default_redirect_mode(), RedirectMode::None);
         assert_eq!(Linkedin.default_redirect_mode(), RedirectMode::Fixed);
         assert_eq!(Mastodon.default_redirect_mode(), RedirectMode::Fixed);
         assert_eq!(X.default_redirect_mode(), RedirectMode::None);
@@ -189,7 +196,8 @@ mod tests {
         // Bluesky uses a loopback client id; Mastodon registers itself per instance.
         assert!(!Bluesky.requires_client_id());
         assert!(!Mastodon.requires_client_id());
-        for p in [Youtube, FacebookPage, Instagram, Tiktok, Linkedin] {
+        assert!(!Instagram.requires_client_id());
+        for p in [Youtube, FacebookPage, Tiktok, Linkedin] {
             assert!(p.requires_client_id(), "{p} needs a BYO client id");
             assert!(p.requires_client_secret(), "{p} token endpoint needs a secret");
         }
@@ -198,9 +206,13 @@ mod tests {
     }
 
     #[test]
-    fn only_x_is_manual_only() {
+    fn x_and_instagram_are_manual_only() {
         for p in PlatformId::ALL {
-            assert_eq!(p.is_manual_only(), p == PlatformId::X);
+            assert_eq!(
+                p.is_manual_only(),
+                matches!(p, PlatformId::X | PlatformId::Instagram),
+                "{p}"
+            );
         }
     }
 

@@ -102,8 +102,13 @@ mod tests {
     #[test]
     fn every_platform_has_an_entry_consistent_with_platform_rules() {
         let all = all();
-        assert_eq!(all.len(), PlatformId::ALL.len());
-        for p in PlatformId::ALL {
+        assert_eq!(
+            all.len(),
+            PlatformId::ALL.len() - 1,
+            "every platform but Facebook Pages"
+        );
+        assert!(all.iter().all(|i| i.id != PlatformId::FacebookPage));
+        for p in PlatformId::ALL.into_iter().filter(|p| p.is_offered()) {
             let i = info(p);
             assert_eq!(i.id, p);
             assert!(!i.label.is_empty() && !i.summary.is_empty());
@@ -119,13 +124,19 @@ mod tests {
     #[test]
     fn verdicts_match_feasibility_research() {
         use PlatformId::*;
-        for p in [Bluesky, Mastodon, Youtube, FacebookPage] {
+        for p in [Bluesky, Mastodon, Youtube] {
             assert_eq!(info(p).verdict, Verdict::Full, "{p}");
         }
-        for p in [Instagram, Tiktok, Linkedin] {
+        for p in [Tiktok, Linkedin] {
             assert_eq!(info(p).verdict, Verdict::Limited, "{p}");
         }
         assert_eq!(info(X).verdict, Verdict::ManualOnly);
+        assert_eq!(info(Instagram).verdict, Verdict::ManualOnly);
+        assert!(
+            info(Instagram).summary.contains("No setup"),
+            "{}",
+            info(Instagram).summary
+        );
     }
 
     #[test]

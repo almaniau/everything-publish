@@ -716,6 +716,57 @@ mod tests {
         }
     }
 
+    mod manual_jobs {
+        use super::*;
+        use crate::accounts;
+        use crate::platform::PlatformId;
+
+        #[tokio::test]
+        async fn an_instagram_job_waits_for_the_user_and_sends_nothing() {
+            let mut db = Db::open_in_memory().unwrap();
+            let media = MediaInfo {
+                size_bytes: 256,
+                duration_ms: Some(20_000),
+                container: "mp4".into(),
+                video: Some(VideoStream {
+                    codec: "h264".into(),
+                    width: 1080,
+                    height: 1920,
+                    rotation: 0,
+                    fps: Some(30.0),
+                }),
+                audio: None,
+            };
+            let video = videos::insert(&db, std::path::Path::new("/v/clip.mp4"), &media)
+                .unwrap()
+                .id;
+            let ig = accounts::add_manual(&mut db, PlatformId::Instagram, "me.reels")
+                .unwrap()
+                .id;
+            let meta = ResolvedMetadata {
+                text: "New reel".into(),
+                ..Default::default()
+            };
+            let job = jobs::create_now(&mut db, video, &[(ig, meta)]).unwrap().remove(0).id;
+            let ctx = RunnerCtx {
+                db: Arc::new(Mutex::new(db)),
+                secrets: Arc::new(MemorySecretStore::new()),
+                http: client(),
+                nonces: Arc::new(NonceStore::default()),
+                // Any request would fail: nothing listens here.
+                endpoints: Endpoints {
+                    video_service: Url::parse("http://127.0.0.1:9").unwrap(),
+                    allow_insecure: true,
+                },
+                poll: PollPolicy::default(),
+                youtube: youtube::Endpoints::default(),
+            };
+            assert_eq!(run_job(&ctx, job).await.unwrap(), JobStatus::Pending);
+            let j = jobs::get(&ctx.db.lock().unwrap(), job).unwrap();
+            assert_eq!((j.status, j.attempt), (JobStatus::Pending, 0));
+        }
+    }
+
     mod meta_jobs {
         use super::*;
         use crate::accounts::{self, AccountStatus};

@@ -365,46 +365,55 @@ mod tests {
     }
 
     #[test]
-    fn instagram_accounts_use_the_meta_credential() {
+    fn manual_accounts_are_saved_without_any_secret() {
         let (mut db, secrets) = setup();
-        let meta = credentials::create(
-            &mut db,
-            &secrets,
-            NewClientCredential {
-                platform: PlatformId::FacebookPage,
-                client_id: "1234567890".into(),
-                client_secret: Some(SecretString::new("s")),
-                redirect_mode: None,
-                redirect_port: Some(53682),
-                instance_url: None,
-            },
-        )
-        .unwrap();
-        let ig = |credential_id| NewAccount {
-            platform: PlatformId::Instagram,
-            credential_id: Some(credential_id),
-            remote_account_id: "IG1".into(),
-            handle: "me.reels".into(),
-            server_url: None,
-            ..bsky("x")
-        };
-        let a = upsert_connected(&mut db, &secrets, ig(meta.id), &tokens("page", None)).unwrap();
+        let a = add_manual(&mut db, PlatformId::Instagram, "Me.Reels").unwrap();
         assert_eq!(a.platform, PlatformId::Instagram);
-        assert_eq!(a.credential_id, Some(meta.id));
-        let yt = credentials::create(
-            &mut db,
-            &secrets,
-            NewClientCredential {
-                platform: PlatformId::Youtube,
-                client_id: "1.apps.googleusercontent.com".into(),
-                client_secret: Some(SecretString::new("s")),
-                redirect_mode: None,
-                redirect_port: None,
-                instance_url: None,
-            },
-        )
-        .unwrap();
-        assert!(upsert_connected(&mut db, &secrets, ig(yt.id), &tokens("page", None)).is_err());
+        assert_eq!(a.handle, "Me.Reels");
+        assert_eq!(a.remote_account_id, "me.reels");
+        assert_eq!(a.credential_id, None);
+        assert_eq!(a.status, AccountStatus::Active);
+        let token_ref: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT token_ref FROM connected_account WHERE id = ?1",
+                [a.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(token_ref, None);
+        assert!(SecretKey::all_for_account(a.id)
+            .iter()
+            .all(|k| secrets.get(k).unwrap().is_none()));
+        assert_eq!(
+            add_manual(&mut db, PlatformId::Instagram, "me.reels").unwrap().id,
+            a.id,
+            "one row per account"
+        );
+        disconnect(&mut db, &secrets, a.id).unwrap();
+        let again = add_manual(&mut db, PlatformId::Instagram, "me.reels").unwrap();
+        assert_eq!(
+            (again.id, again.status),
+            (a.id, AccountStatus::Active),
+            "re-adding reactivates"
+        );
+    }
+
+    #[test]
+    fn only_manual_platforms_take_manual_accounts() {
+        let (mut db, secrets) = setup();
+        assert!(add_manual(&mut db, PlatformId::Youtube, "mine").is_err());
+        assert!(add_manual(&mut db, PlatformId::Instagram, "  ").is_err());
+        let ig = NewAccount {
+            platform: PlatformId::Instagram,
+            ..bsky("me.reels")
+        };
+        assert!(upsert_connected(&mut db, &secrets, ig, &tokens("t", None)).is_err());
+        let fb = NewAccount {
+            platform: PlatformId::FacebookPage,
+            ..bsky("P1")
+        };
+        assert!(upsert_connected(&mut db, &secrets, fb, &tokens("t", None)).is_err());
     }
 
     #[test]

@@ -267,16 +267,21 @@ mod tests {
     }
 
     #[test]
-    fn instagram_uses_the_meta_credential_not_its_own() {
+    fn instagram_and_facebook_take_no_developer_credentials() {
         let (mut db, secrets) = setup();
-        let new = NewClientCredential {
+        let ig = NewClientCredential {
             platform: PlatformId::Instagram,
-            redirect_mode: None,
+            ..yt(Some("s"))
+        };
+        let e = create(&mut db, &secrets, ig).unwrap_err();
+        assert!(e.to_string().contains("Assisted Manual"), "{e}");
+        let fb = NewClientCredential {
+            platform: PlatformId::FacebookPage,
             redirect_port: Some(53682),
             ..yt(Some("s"))
         };
-        let e = create(&mut db, &secrets, new).unwrap_err();
-        assert!(e.to_string().contains("Meta"), "{e}");
+        assert!(create(&mut db, &secrets, fb).is_err());
+        assert!(list(&db).unwrap().is_empty());
     }
 
     #[test]

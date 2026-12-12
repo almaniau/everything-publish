@@ -669,6 +669,22 @@ mod tests {
     }
 
     #[test]
+    fn a_post_the_user_made_is_recorded_once_as_manual() {
+        let mut f = fixture(1);
+        let job = one_job(&mut f);
+        mark_posted(&f.db, job.id, "https://www.instagram.com/reel/A/").unwrap();
+        let j = get(&f.db, job.id).unwrap();
+        assert_eq!(j.status, JobStatus::Limited);
+        assert_eq!(j.error_code.as_deref(), Some("manual"));
+        assert_eq!(j.remote_url.as_deref(), Some("https://www.instagram.com/reel/A/"));
+        assert!(j.error_message.unwrap().contains("posted"));
+        assert!(matches!(
+            mark_posted(&f.db, job.id, "https://www.instagram.com/reel/A/"),
+            Err(CoreError::Conflict(_))
+        ));
+    }
+
+    #[test]
     fn illegal_transitions_are_rejected() {
         let mut f = fixture(1);
         let job = one_job(&mut f);

@@ -59,16 +59,12 @@ mod tests {
     }
 
     #[test]
-    fn bluesky_youtube_and_meta_publish_others_do_not_yet() {
-        for p in [
-            PlatformId::Bluesky,
-            PlatformId::Youtube,
-            PlatformId::Instagram,
-            PlatformId::FacebookPage,
-        ] {
+    fn bluesky_youtube_and_instagram_publish_others_do_not() {
+        for p in [PlatformId::Bluesky, PlatformId::Youtube, PlatformId::Instagram] {
             assert!(can_publish(p), "{p:?}");
         }
         for p in [
+            PlatformId::FacebookPage,
             PlatformId::Tiktok,
             PlatformId::Linkedin,
             PlatformId::Mastodon,
@@ -102,13 +98,17 @@ mod tests {
         assert!(!validate(PlatformId::Bluesky, &long_text, &media()).is_empty());
         assert!(validate(PlatformId::Youtube, &long_text, &media()).is_empty());
         assert!(validate(PlatformId::Instagram, &long_text, &media()).is_empty());
-        assert!(validate(PlatformId::FacebookPage, &long_text, &media()).is_empty());
         let caption = ResolvedMetadata {
             text: "x".repeat(2_201),
             ..ResolvedMetadata::default()
         };
         assert!(!validate(PlatformId::Instagram, &caption, &media()).is_empty());
-        assert!(validate(PlatformId::FacebookPage, &caption, &media()).is_empty());
+    }
+
+    #[test]
+    fn instagram_is_posted_by_the_user() {
+        assert!(is_manual(PlatformId::Instagram));
+        assert!(!is_manual(PlatformId::Bluesky) && !is_manual(PlatformId::Youtube));
     }
 
     #[test]
@@ -116,7 +116,7 @@ mod tests {
         assert_eq!(post_hosts(PlatformId::Bluesky), ["bsky.app"]);
         assert_eq!(post_hosts(PlatformId::Youtube), ["www.youtube.com"]);
         assert_eq!(post_hosts(PlatformId::Instagram), ["www.instagram.com"]);
-        assert_eq!(post_hosts(PlatformId::FacebookPage), ["www.facebook.com"]);
+        assert!(post_hosts(PlatformId::FacebookPage).is_empty());
         assert!(post_hosts(PlatformId::X).is_empty());
     }
 }
