@@ -26,7 +26,7 @@ FFmpeg is included, so you don't need to install it. Fanout finds the bundled `f
 1. Open **Settings**. If a red "Your OS keychain is unavailable" banner appears, Fanout cannot save sign-ins; on a normal Windows account Credential Manager is available and no banner shows.
 2. In **Accounts**, connect at least one account:
    - **Bluesky**: enter your handle and click **Connect**.
-   - **YouTube**: one-time Google setup first, see [setup/youtube.md](setup/youtube.md); then click **Connect YouTube**.
+   - **YouTube**: click **Connect YouTube** and sign in with Google. If Google says it hasn't verified the app, click **Advanced**, then **Go to Fanout**. (This needs the one-time Google setup in [setup/youtube.md](setup/youtube.md) Part A, done by whoever builds Fanout.)
    - **Instagram**: type your username and click **Add Instagram**. No setup and no changes to your Instagram account; see [setup/instagram.md](setup/instagram.md).
 
    For Bluesky and YouTube, your browser opens the platform's sign-in page. After you approve, the browser hands the sign-in back to Fanout on a one-time address on your own computer (`127.0.0.1`), which no other device can reach.

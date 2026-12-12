@@ -1,7 +1,7 @@
 # Progress and handoff
 
-Last updated: 2026-12-12, end of Phase 4 rework (Instagram assisted posting, Facebook dropped;
-branch `phase-4-instagram` on top of `phase-4-meta` on top of `phase-3-youtube`; none merged).
+Last updated: 2026-12-12, one-click YouTube connect (branch `phase-4-simple-youtube` on top of
+`phase-4-instagram` on top of `phase-4-meta` on top of `phase-3-youtube`; none merged).
 Everything needed to continue is in this file, `docs/PLAN.md` (section 9 "Roadmap rework" is the
 current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 
@@ -31,6 +31,12 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
   `manual_caption` -> clipboard -> `start_manual_post` (opens instagram.com, reveals the file);
   `mark_posted` does pending -> processing -> `limited`, error_code `manual`, URL = pasted
   `/reel/` or `/p/` link on www.instagram.com, else the profile.
+- 2026-12-12: Fanout has **one user, who may not be technical**. YouTube gets a **built-in
+  Google desktop client** compiled in from `FANOUT_GOOGLE_CLIENT_ID` / `FANOUT_GOOGLE_CLIENT_SECRET`
+  (GitHub Actions secrets in `windows-installer.yml`; `option_env!` in `src-tauri/src/state.rs`).
+  This relaxes the original "bring your own credentials" rule for YouTube only; Google treats
+  installed-app secrets as non-confidential. Order: client chosen > own client in Settings >
+  built-in (saved once, secret in the keychain). Without the secrets the app behaves as before.
 - Phase 0 live verification is **not done**: it needs the user's developer
   accounts (checklist: `docs/verification-2026-12.md`). Platform facts in
   `catalog.rs` are the 2026-12-10 research values.
@@ -51,6 +57,7 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 | Phase 3 (YouTube) | `oauth/oauth2.rs` (generic auth code + PKCE, loopback, refresh, revoke), `adapters/registry.rs`, `adapters/youtube/{mod,auth,metadata,upload}.rs` (resumable upload, session pinned to Google's host, Shorts check, quota and reauth mapping), `jobs::mark_limited`, runner dispatch by platform, `connect_youtube` command, Accounts cards per platform, Compose YouTube section, Dashboard limited state, `docs/setup/youtube.md`. 291 Rust tests, 94.92% lines; 78 UI tests, 99.38% lines. Evidence: `docs/tdd/phase-3-youtube.tdd.md` |
 | Phase 4 (Meta, superseded; on branch `phase-4-meta` only) | `oauth::loopback::LoopbackHost` (localhost redirects), `oauth2::Provider` fixed port and host plus Meta error objects, `adapters/meta/{mod,auth,instagram,facebook}.rs` (Connect Meta, IG Reels resumable upload with publish-limit check and crash reconciliation, FB Page Reel or Page video), registry and runner dispatch, `connect_meta` command, Accounts Meta card, Compose Instagram counters and share to feed, Facebook Reel hint, Settings Meta label, `docs/setup/meta.md`. 340 Rust tests, 95.13% lines; 90 UI tests, 99.45% lines. Evidence: `docs/tdd/phase-4-meta.tdd.md` |
 | Phase 4 rework (Instagram assisted) | Meta API code removed (`adapters/meta`, `connect_meta`, share to feed, Facebook UI). `adapters/instagram.rs` (Reels limits, username and post-link checks), `accounts::add_manual`, `jobs::mark_posted`, `registry::is_manual`, runner skips manual jobs, commands `add_manual_account`, `manual_caption`, `start_manual_post`, `mark_posted`, Accounts username form, Dashboard Post on Instagram and Mark as posted, `docs/setup/instagram.md`. 319 Rust tests, 94.89% lines; 90 UI tests, 98.99% lines. Evidence: `docs/tdd/phase-4-instagram.tdd.md` |
+| One-click YouTube | `BuiltinClient` (build-time env), `publishing::{youtube_client, youtube_setup}`, `connect_youtube(Option<Uuid>)`, command `youtube_setup`, Accounts one-click card with Google warning steps, workflow env, `docs/setup/youtube.md` Part A (builder, once) / Part B (user). App 50 tests; UI 92 tests, 99% lines. Evidence: `docs/tdd/phase-4-simple-youtube.tdd.md` |
 | Phase 2 checks | 237 Rust tests, 95.19% lines; 63 UI tests, 99.27% lines / 91.12% branches; smoke launch OK. Evidence: `docs/tdd/phase-2-bluesky.tdd.md` |
 
 ## Environment notes (non-obvious)
@@ -79,12 +86,15 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 
 ## Next
 
-1. The user installs the installer from the latest green **windows-installer** run on
-   `phase-4-instagram` (`docs/INSTALL-windows.md`), adds their Instagram username, publishes,
+1. The builder does `docs/setup/youtube.md` Part A (Google project, Desktop client, two GitHub
+   secrets) and re-runs **windows-installer** on `phase-4-simple-youtube`. Then the user clicks
+   Connect YouTube (Part B).
+2. The user installs the installer from the latest green **windows-installer** run on
+   `phase-4-simple-youtube` (`docs/INSTALL-windows.md`), adds their Instagram username, publishes,
    clicks Post on Instagram, shares on instagram.com, and clicks Mark as posted
    (`docs/setup/instagram.md`). Record any instagram.com size or length refusal in
    `docs/verification-2026-12.md` row 9.
-2. Still pending from Phase 3: the live YouTube run (Short or not; Public kept private or not)
+3. Still pending from Phase 3: the live YouTube run (Short or not; Public kept private or not)
    and the live Bluesky run.
-3. Phase 5: TikTok (PLAN.md section 9). Start with the vendor-doc check (Desktop Login Kit
+4. Phase 5: TikTok (PLAN.md section 9). Start with the vendor-doc check (Desktop Login Kit
    redirect and PKCE encoding, inbox upload vs direct post unaudited).

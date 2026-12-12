@@ -1,49 +1,69 @@
 # Connect YouTube
 
-Fanout uploads to YouTube with your own free Google Cloud project. No Fanout server is involved:
-your computer talks to Google directly, and your sign-in is kept in Windows Credential Manager.
-Setup takes about 10 minutes, once.
+There are two parts. **Part A** is done once, by whoever builds Fanout (about 15 minutes, free).
+After that, the person using Fanout only does **Part B**: click one button and sign in with
+Google. No Fanout server is involved: the computer talks to Google directly, and the sign-in is
+kept in Windows Credential Manager.
 
-## 1. Create a Google Cloud project
+## Part B: connect (the person using Fanout)
 
-1. Go to <https://console.cloud.google.com/> and sign in with the Google account that owns your
-   YouTube channel.
+1. Open Fanout, go to **Accounts**, and click **Connect YouTube**.
+2. Your web browser opens a Google page. Choose the Google account that has your YouTube channel.
+3. Google may say **"Google hasn't verified this app"**. This is expected: click **Advanced**,
+   then **Go to Fanout (unsafe)**. The warning only means Google has not reviewed this
+   private copy of Fanout.
+4. If Google shows boxes for what Fanout may do, tick them all, then click **Continue**.
+5. The browser says you can close it. Back in Fanout, your channel appears under
+   **Connected accounts**. Done.
+
+## Part A: build Google sign-in into Fanout (once)
+
+### A1. Create a Google Cloud project
+
+1. Go to <https://console.cloud.google.com/> and sign in with any Google account you control.
 2. Top bar, project picker, **New project**. Name it `Fanout`. Click **Create**, then select it.
 
-## 2. Turn on the YouTube Data API
+### A2. Turn on the YouTube Data API
 
 1. **APIs & Services > Library**.
 2. Search for **YouTube Data API v3**, open it, click **Enable**.
 
-## 3. Set up the consent screen
+### A3. Set up the consent screen
 
 1. **APIs & Services > OAuth consent screen** (also shown as **Google Auth Platform**).
 2. User type **External**. App name `Fanout`, your email as the support and developer contact.
 3. Scopes: you can skip this page. Fanout asks for `youtube.upload` and `youtube.readonly` when
-   you connect.
+   it connects.
 4. **Audience / Publishing status: click Publish app** so the status reads **In production**.
-   While it says **Testing**, Google signs you out every 7 days.
-   You do not need Google's app verification for your own use. When you connect, Google shows a
-   "Google hasn't verified this app" screen: click **Advanced**, then **Go to Fanout (unsafe)**.
-   That warning is about your own project, which only you use.
+   While it says **Testing**, Google signs the user out every 7 days.
+   You do not need Google's app verification for a single user; it only removes the
+   "hasn't verified this app" screen in Part B.
 
-## 4. Create the OAuth client
+### A4. Create the OAuth client
 
 1. **APIs & Services > Credentials > Create credentials > OAuth client ID**.
 2. Application type: **Desktop app**. Name: `Fanout desktop`. Click **Create**.
-3. Copy the **Client ID** and **Client secret**.
+3. Keep the dialog open: you need the **Client ID** and **Client secret** next.
 
-Desktop clients accept a sign-in that returns to `127.0.0.1` on any port, which is what Fanout
-uses. You do not add a redirect URI.
+### A5. Add them to GitHub and rebuild the installer
 
-## 5. Add the client to Fanout and connect
+1. On GitHub, open the Fanout repository, **Settings > Secrets and variables > Actions >
+   New repository secret**.
+2. Name `FANOUT_GOOGLE_CLIENT_ID`, value: the Client ID. **Add secret**.
+3. Again: name `FANOUT_GOOGLE_CLIENT_SECRET`, value: the Client secret. **Add secret**.
+4. **Actions > windows-installer > Run workflow** (or push any commit). Install the new
+   `fanout-windows-installer` artifact; its **Connect YouTube** works with no further setup.
 
-1. Fanout, **Settings > Developer credentials**. Platform **YouTube**, paste the Client ID and
-   Client secret, click **Save credentials**. The secret goes to Credential Manager, never to
-   Fanout's database.
-2. **Accounts > YouTube > Connect YouTube**. Your browser opens Google's sign-in. Choose the
-   account and channel, approve, and return to Fanout.
-3. Your channel appears under **Connected accounts**.
+Never paste the secret into a chat, an issue, or a file in the repository. Google treats a
+desktop app's client secret as not truly secret (anyone with the app could extract it), so
+building it in is normal; keeping it out of the repository just stops others from using your
+project's daily upload limit.
+
+### Advanced: use your own Google client instead
+
+On a copy of Fanout without built-in sign-in, do A1 to A4, then paste the Client ID and secret
+in **Settings > Developer credentials** (platform **YouTube**, **Save credentials**) and click
+**Connect YouTube**. A client saved in Settings is always used before the built-in one.
 
 ## Posting
 
@@ -65,8 +85,10 @@ uses. You do not add a redirect URI.
 
 - **"This Google account has no YouTube channel"**: create a channel at youtube.com first, then
   connect again.
-- **"Check them in Settings"** while connecting: the Client ID or secret is wrong, or the client
-  type is not **Desktop app**.
+- **"Check them in Settings"** while connecting: the Client ID or secret is wrong (in the GitHub
+  secrets or in Settings), or the client type is not **Desktop app**.
+- **"YouTube sign-in is not built into this copy of Fanout"**: the installer was built before
+  the GitHub secrets were added (Part A5). Rebuild and reinstall.
 - **Reconnect needed** on the account: Google ended the sign-in (password change, revoked
   access, or the consent screen is still in **Testing**). Click **Connect YouTube** again, then
   **Retry** the post on the Dashboard.
