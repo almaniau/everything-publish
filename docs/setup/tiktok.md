@@ -33,10 +33,15 @@ delete the waiting drafts in the TikTok app, then click **Retry**.
 1. Go to <https://developers.tiktok.com/> and log in (any TikTok account works).
 2. **Manage apps > Connect an app**. Name it `Fanout`. Category: anything that fits (for
    example **Video**). Description: `Personal tool that sends my videos to my TikTok drafts.`
-3. Privacy policy URL: `https://github.com/almaniau/everything-publish/blob/main/docs/privacy.md`
-   (until the branch is merged, use the `phase-5-tiktok` branch in that link). Terms of service
-   URL: the repository home page.
-4. Platforms: tick **Desktop**.
+3. Fill in the links (until the branch is merged, they point at the `phase-5-tiktok` branch;
+   after merging, replace `phase-5-tiktok` with `main`):
+   - **Terms of Service URL:**
+     `https://github.com/almaniau/everything-publish/blob/phase-5-tiktok/docs/terms.md`
+   - **Privacy Policy URL:**
+     `https://github.com/almaniau/everything-publish/blob/phase-5-tiktok/docs/privacy.md`
+4. Platforms: tick **Desktop**. In **Configure for Web/Desktop**, set **Web/Desktop URL** to
+   `https://github.com/almaniau/everything-publish`.
+5. Click **Save** (top right). Do **not** click Submit for review yet; see A3.
 
 ### A2. Add Login Kit and the Content Posting API
 
@@ -53,9 +58,27 @@ Pick one:
 - **Sandbox (no review, try this first):** open the app's **Sandbox** tab, create a sandbox,
   and add the TikTok account that will post as a **target user** (up to 10 accounts). Use the
   sandbox **Client key** and **Client secret** in A4.
-- **Submit for review:** if Part B later fails with a message that the app is not allowed to
-  upload, click **Submit for review** with a short screen recording of Part B. Review takes days
-  to two weeks. After approval, use the production **Client key** and **Client secret**.
+- **Submit for review (only if the sandbox refuses uploads):** if Part B fails with a message
+  that the app is not allowed to upload, go back to the **Production** tab, fill in the
+  **App review** section as below, and click **Submit for review**. Review takes days to two
+  weeks. After approval, use the production **Client key** and **Client secret**.
+
+For the review box "Explain how each product and scope works", paste:
+
+> Fanout is a free desktop app (Windows) that helps one creator publish their own videos.
+> Login Kit: the user clicks Connect TikTok, signs in through TikTok's page in their browser,
+> and Fanout receives the authorization code on a local 127.0.0.1 address using PKCE. Tokens
+> are stored only in the operating system's credential store on the user's computer; there is
+> no Fanout server. Scope user.info.basic: shows the connected account's display name so the
+> user knows which account is connected. Scope video.upload (Content Posting API, upload to
+> inbox): when the user clicks Publish, Fanout uploads the chosen video file to the user's TikTok
+> drafts. The user then opens the TikTok app, adds the caption, chooses who can see it, and
+> posts. Fanout never posts directly. Disconnect revokes the token.
+
+For the demo video (mp4 or mov, up to 50 MB), screen-record: Accounts > Connect TikTok, the
+TikTok sign-in and Authorize page, the connected account in Fanout, Compose with TikTok ticked
+and Publish now, the Dashboard showing "Draft in your TikTok app", then the draft opening in the
+TikTok app on a phone (a phone recording is fine as a second file).
 
 ### A4. Add them to GitHub and rebuild the installer
 
