@@ -1,5 +1,5 @@
 //! Runs one publish job end to end: claim, validate, fresh session, checkpointed publish,
-//! and result bookkeeping. Dispatches on the job's platform (Bluesky, YouTube). Assisted
+//! and result bookkeeping. Dispatches on the job's platform (Bluesky, YouTube, TikTok). Assisted
 //! Manual jobs (Instagram) are never claimed: the user posts them.
 
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use crate::accounts::{self, AccountStatus};
 use crate::adapters::bluesky::api::{Api, Endpoints};
 use crate::adapters::bluesky::auth::fresh_session;
 use crate::adapters::bluesky::publish::{publish, Checkpoint, PollPolicy, PostInput, Progress};
-use crate::adapters::{registry, youtube, Phase, PublishError};
+use crate::adapters::{registry, tiktok, youtube, Phase, PublishError};
 use crate::db::Db;
 use crate::error::{CoreError, CoreResult};
 use crate::jobs::{self, JobStatus, Privacy};
@@ -29,6 +29,7 @@ pub struct RunnerCtx {
     pub endpoints: Endpoints,
     pub poll: PollPolicy,
     pub youtube: youtube::Endpoints,
+    pub tiktok: tiktok::Endpoints,
 }
 
 fn with_db<T>(ctx: &RunnerCtx, f: impl FnOnce(&Db) -> CoreResult<T>) -> CoreResult<T> {
@@ -109,6 +110,7 @@ async fn attempt(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Res
     match platform {
         PlatformId::Bluesky => attempt_bluesky(ctx, job, video).await,
         PlatformId::Youtube => attempt_youtube(ctx, job, video).await,
+        PlatformId::Tiktok => attempt_tiktok(ctx, job, video).await,
         other => Err(PublishError::Validation(format!(
             "Publishing to {} is not available yet.",
             other.as_str()
@@ -196,6 +198,56 @@ async fn attempt_youtube(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video
     Ok(Outcome::Published { id: up.video_id, url })
 }
 
+async fn attempt_tiktok(ctx: &RunnerCtx, job: &jobs::Job, video: &videos::Video) -> Result<Outcome, PublishError> {
+    let path = PathBuf::from(&video.source_path);
+    let input = tiktok::upload::UploadInput {
+        path: &path,
+        chunk_bytes: tiktok::upload::CHUNK_BYTES,
+        min_chunk_bytes: tiktok::upload::MIN_CHUNK_BYTES,
+    };
+    let mut sink = DbProgress {
+        db: ctx.db.clone(),
+        job_id: job.id,
+    };
+    let secrets = ctx.secrets.as_ref();
+    let fresh = |force| tiktok::auth::fresh_access(&ctx.http, &ctx.tiktok, &ctx.db, secrets, job.account_id, force);
+    let checkpoint = || -> tiktok::upload::Checkpoint { saved_checkpoint(ctx, job.id) };
+
+    let access = fresh(false).await?;
+    let first = tiktok::upload::publish(
+        &ctx.http,
+        &ctx.tiktok,
+        &access,
+        &input,
+        checkpoint(),
+        &ctx.poll,
+        &mut sink,
+    )
+    .await;
+    let sent = match first {
+        Err(PublishError::NeedsReauth) => {
+            let access = fresh(true).await?;
+            tiktok::upload::publish(
+                &ctx.http,
+                &ctx.tiktok,
+                &access,
+                &input,
+                checkpoint(),
+                &ctx.poll,
+                &mut sink,
+            )
+            .await?
+        }
+        other => other?,
+    };
+    Ok(Outcome::Limited {
+        id: sent.publish_id,
+        url: "https://www.tiktok.com/".into(),
+        code: "draft_inbox",
+        message: "Sent to your TikTok inbox as a draft. Open TikTok on your phone to finish posting.".into(),
+    })
+}
+
 /// Persists checkpoints and progress to SQLite.
 struct DbProgress {
     db: Arc<Mutex<Db>>,
@@ -219,6 +271,16 @@ impl DbProgress {
 
 impl youtube::upload::Progress for DbProgress {
     fn checkpoint(&mut self, phase: Phase, cp: &youtube::upload::Checkpoint) -> Result<(), PublishError> {
+        self.save(phase, cp)
+    }
+
+    fn progress(&mut self, pct: u8) {
+        self.set_pct(pct);
+    }
+}
+
+impl tiktok::upload::Progress for DbProgress {
+    fn checkpoint(&mut self, phase: Phase, cp: &tiktok::upload::Checkpoint) -> Result<(), PublishError> {
         self.save(phase, cp)
     }
 
@@ -312,6 +374,7 @@ mod tests {
                 max_wait: Duration::from_secs(2),
             },
             youtube: youtube::Endpoints::default(),
+            tiktok: tiktok::Endpoints::default(),
         };
         Setup {
             w,
@@ -545,6 +608,7 @@ mod tests {
                 endpoints: Endpoints::default(),
                 poll: PollPolicy::default(),
                 youtube: youtube::Endpoints::local(&server.uri()),
+                tiktok: tiktok::Endpoints::default(),
             };
             Yt {
                 server,
@@ -873,6 +937,7 @@ mod tests {
                 },
                 poll: PollPolicy::default(),
                 youtube: youtube::Endpoints::default(),
+                tiktok: tiktok::Endpoints::default(),
             };
             assert_eq!(run_job(&ctx, job).await.unwrap(), JobStatus::Pending);
             let j = jobs::get(&ctx.db.lock().unwrap(), job).unwrap();

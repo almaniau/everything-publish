@@ -2,6 +2,7 @@
 
 use fanout_core::adapters::bluesky::api::Endpoints;
 use fanout_core::adapters::bluesky::publish::PollPolicy;
+use fanout_core::adapters::tiktok::Endpoints as TiktokEndpoints;
 use fanout_core::adapters::youtube::Endpoints as YoutubeEndpoints;
 use fanout_core::db::Db;
 use fanout_core::oauth::atproto::AtprotoConfig;
@@ -26,6 +27,7 @@ pub struct AppState {
     pub loopback: LoopbackConfig,
     pub poll: PollPolicy,
     pub youtube: YoutubeEndpoints,
+    pub tiktok: TiktokEndpoints,
     /// Cancels the sign-in in progress, if any.
     pub connect_cancel: Mutex<Option<CancellationToken>>,
     /// `PATH` captured at startup, for locating ffprobe.
@@ -101,6 +103,7 @@ impl AppState {
             loopback: LoopbackConfig::default(),
             poll: PollPolicy::default(),
             youtube: YoutubeEndpoints::default(),
+            tiktok: TiktokEndpoints::default(),
             connect_cancel: Mutex::new(None),
             path_env: std::env::var_os("PATH"),
             bundled_dir: None,

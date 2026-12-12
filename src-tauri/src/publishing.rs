@@ -399,6 +399,7 @@ pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {
         endpoints: state.bluesky.clone(),
         poll: state.poll,
         youtube: state.youtube.clone(),
+        tiktok: state.tiktok.clone(),
     })
 }
 
@@ -506,12 +507,12 @@ mod tests {
     }
 
     fn account_on(st: &AppState, platform: PlatformId, remote: &str) -> Uuid {
-        let cred = credential_for(st, platform, Some("s"));
+        let cred = Some(credential_for(st, platform, Some("s")));
         let mut guard = st.db.lock().unwrap();
         let secrets = st.secrets.as_ref().unwrap();
         let new = NewAccount {
             platform,
-            credential_id: Some(cred),
+            credential_id: cred,
             remote_account_id: remote.into(),
             handle: format!("@{remote}"),
             display_name: None,
@@ -550,7 +551,7 @@ mod tests {
             client_id: "123.apps.googleusercontent.com".into(),
             client_secret: secret.map(SecretString::new),
             redirect_mode: None,
-            redirect_port: None,
+            redirect_port: (platform == PlatformId::Linkedin).then_some(8765),
             instance_url: None,
         };
         credentials::create(&mut guard, st.secrets.as_ref().unwrap().as_ref(), new)
@@ -1041,7 +1042,7 @@ mod tests {
     #[test]
     fn publish_now_refuses_platforms_that_cannot_publish_yet() {
         let st = state();
-        let (a, v) = (account_on(&st, PlatformId::Tiktok, "tt"), video(&st, 20_000));
+        let (a, v) = (account_on(&st, PlatformId::Linkedin, "li"), video(&st, 20_000));
         let e = publish_now(&st, yt_input(v, vec![a], "hi")).unwrap_err();
         assert_eq!(e.code, ErrorCode::Invalid);
         assert!(e.message.contains("not available yet"), "{}", e.message);

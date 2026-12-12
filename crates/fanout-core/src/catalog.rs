@@ -64,7 +64,7 @@ pub fn info(p: PlatformId) -> PlatformInfo {
         Tiktok => (
             "TikTok",
             Verdict::Limited,
-            "Without a TikTok app audit, videos go to your TikTok inbox as drafts, or post privately to a private account.",
+            "Videos go to your TikTok app as drafts; you finish posting from your phone.",
         ),
         Linkedin => (
             "LinkedIn",
@@ -140,6 +140,7 @@ mod tests {
         for p in [Tiktok, Linkedin] {
             assert_eq!(info(p).verdict, Verdict::Limited, "{p}");
         }
+        assert!(info(Tiktok).summary.contains("drafts"), "{}", info(Tiktok).summary);
         assert_eq!(info(X).verdict, Verdict::ManualOnly);
         assert_eq!(info(Instagram).verdict, Verdict::ManualOnly);
         assert!(
