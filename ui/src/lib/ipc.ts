@@ -88,6 +88,9 @@ export type PlatformInfo = z.infer<typeof PlatformInfoSchema>;
 export const KeychainStatusSchema = z.strictObject({ available: z.boolean(), message: z.string().nullable() });
 export type KeychainStatus = z.infer<typeof KeychainStatusSchema>;
 
+export const YoutubeSetupSchema = z.strictObject({ built_in: z.boolean() });
+export type YoutubeSetup = z.infer<typeof YoutubeSetupSchema>;
+
 export const ConnectedAccountSchema = z.strictObject({
   id: z.uuid(),
   platform: PlatformIdSchema,
@@ -221,7 +224,9 @@ export const api = {
   },
   listAccounts: () => call('list_accounts', z.array(ConnectedAccountSchema)),
   connectBluesky: (handle: string) => call('connect_bluesky', ConnectedAccountSchema, { handle }),
-  connectYoutube: (credentialId: string) => call('connect_youtube', ConnectedAccountSchema, { credentialId }),
+  /** `null` uses your own saved Google client, else the sign-in built into this copy of Fanout. */
+  connectYoutube: (credentialId: string | null) => call('connect_youtube', ConnectedAccountSchema, { credentialId }),
+  youtubeSetup: () => call('youtube_setup', YoutubeSetupSchema),
   /** Instagram is added by username: no sign-in, nothing in the keychain. */
   addManualAccount: (platform: PlatformId, handle: string) =>
     call('add_manual_account', ConnectedAccountSchema, { platform, handle }),

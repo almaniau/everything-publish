@@ -9,6 +9,7 @@ import {
   type ConnectedAccount,
   type KeychainStatus,
   type PlatformInfo,
+  type YoutubeSetup,
 } from '../lib/ipc';
 import { formatHandle } from '../lib/text';
 
@@ -17,6 +18,7 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
   const [catalog, setCatalog] = useState<PlatformInfo[]>([]);
   const [credentials, setCredentials] = useState<ClientCredential[]>([]);
   const [keychain, setKeychain] = useState<KeychainStatus | null>(null);
+  const [youtube, setYoutube] = useState<YoutubeSetup>({ built_in: false });
   const [handle, setHandle] = useState('');
   const [igName, setIgName] = useState('');
   const [adding, setAdding] = useState(false);
@@ -26,10 +28,17 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.keychainStatus(), api.listAccounts(), api.platformCatalog(), api.listCredentials()])
-      .then(([k, list, cat, creds]) => {
+    Promise.all([
+      api.keychainStatus(),
+      api.listAccounts(),
+      api.platformCatalog(),
+      api.listCredentials(),
+      api.youtubeSetup(),
+    ])
+      .then(([k, list, cat, creds, yt]) => {
         if (cancelled) return;
         setKeychain(k);
+        setYoutube(yt);
         setAccounts(list);
         setCatalog(cat);
         setCredentials(creds);
@@ -115,6 +124,22 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
             Connect
           </button>
         </form>
+      );
+    if (p.id === 'youtube' && !youtubeClient && youtube.built_in)
+      return (
+        <>
+          <p className="hint">
+            Click Connect YouTube and sign in with the Google account that has your YouTube channel. If Google says it
+            hasn&apos;t verified the app, click Advanced, then Go to Fanout, then Continue.
+          </p>
+          <button
+            type="button"
+            disabled={!keychainOk || connecting}
+            onClick={() => void run(() => api.connectYoutube(null))}
+          >
+            Connect YouTube
+          </button>
+        </>
       );
     if (p.id === 'youtube')
       return youtubeClient ? (
