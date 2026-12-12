@@ -364,7 +364,7 @@ user's real account, since Phase 0 live verification is still open.
 | Phase | What ships | What the user does once |
 |---|---|---|
 | **3. Platform framework + YouTube (Shorts)** | Registry dispatch (`adapters/registry.rs`), generic OAuth2 + PKCE client (`oauth/oauth2.rs`), Accounts page listing every platform, YouTube resumable upload with title, description, privacy, made-for-kids, Shorts hint, `limited(private_only)` | Google Cloud project, YouTube Data API v3, Desktop OAuth client, consent screen In production (`docs/setup/youtube.md`) |
-| **4. Meta: Instagram Reels + Facebook Page** | Facebook Login on a fixed loopback port, Page and IG account discovery, IG Reels resumable upload (`rupload.facebook.com`, no public URL), FB Page video/Reels, `content_publishing_limit` read live | Meta developer app (development mode), Facebook Login, the redirect URI Fanout shows, IG Business/Creator linked to the Page |
+| **4. Instagram (assisted posting)** | Changed 2026-12-12 at the user's request: Facebook dropped; Instagram is Assisted Manual. Add account by username (no keychain), Compose checks Reels limits, Dashboard **Post on Instagram** (copies caption, opens instagram.com, reveals the file) and **Mark as posted** (`limited(manual)`, optional reel link). The automatic Meta API version (Facebook Login, rupload, FB Page) is kept on branch `phase-4-meta` | Nothing: no developer app, no Page, no account type change |
 | **5. TikTok** | Login Kit desktop (hex PKCE, wildcard port), `creator_info`, compliance UI, draft-to-inbox by default, private direct post optional | TikTok developer app (unaudited); drafts land in the TikTok inbox |
 | **6. Short-form media pipeline** | 9:16 or per-platform renditions (pad or crop, fps and size caps, H.264/AAC), cover frame picker, per-platform validation panel | None |
 | **7. More short-form platforms** | API: LinkedIn (personal), Mastodon. Assisted Manual: X, Snapchat Spotlight, Threads, Pinterest (Threads needs a public video URL [S], Pinterest needs app review [S]; verify first) | Per platform setup guide |
@@ -372,7 +372,8 @@ user's real account, since Phase 0 live verification is still open.
 | **9. Packaging** | Code signing (SignPath, free for open source), auto-update | None |
 
 The original Phase 3 to 10 sections below are kept for their file and test detail; where they
-conflict with this table, the table wins.
+conflict with this table, the table wins. The original Meta (Instagram + Facebook Page) phase
+below is superseded by row 4.
 
 ### (original) Phase 3: Adapter abstraction, Mastodon, stub platform, E2E harness
 - Extract `src-tauri/src/adapters/{mod.rs (trait), registry.rs, errors.rs, conformance.rs}`; refit Bluesky.

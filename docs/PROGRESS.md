@@ -1,7 +1,7 @@
 # Progress and handoff
 
-Last updated: 2026-12-11, end of Phase 4 (Meta: Instagram Reels + Facebook Page, branch
-`phase-4-meta` on top of `phase-3-youtube`; none merged).
+Last updated: 2026-12-12, end of Phase 4 rework (Instagram assisted posting, Facebook dropped;
+branch `phase-4-instagram` on top of `phase-4-meta` on top of `phase-3-youtube`; none merged).
 Everything needed to continue is in this file, `docs/PLAN.md` (section 9 "Roadmap rework" is the
 current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 
@@ -9,7 +9,7 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 
 - Plan approved with the PLAN.md section 13 defaults: GPL-3.0-or-later; X is
   Assisted Manual only; Bluesky uses OAuth with app password as opt-in; TikTok
-  defaults to inbox drafts; Instagram assumed Business/Creator linked to a Page.
+  defaults to inbox drafts. (The Instagram Business/Creator assumption was dropped 2026-12-12.)
 - Shell: Tauri 2 + Rust core + React/TS. Core crate has no Tauri dependency.
 - 2026-12-11: the user dropped an iPhone version and chose **Windows-first**: the Windows
   installer is the release target; macOS and Linux code and CI stay, packaging for them waits
@@ -18,12 +18,19 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
   FB Page), 5 TikTok, 6 media pipeline, 7 more platforms (LinkedIn, Mastodon; X, Snapchat,
   Threads, Pinterest as Assisted Manual), 8 scheduling, 9 packaging. Bluesky stays. The user's
   Instagram is or will be Business/Creator linked to a Page.
-- Platforms get typed connect commands (`connect_bluesky(handle)`, `connect_youtube(credential_id)`,
-  `connect_meta(credential_id) -> Vec<ConnectedAccount>`), not one generic command.
-- Meta: one Meta app credential, stored under `facebook_page`, serves Pages and Instagram
-  (`PlatformId::credential_platform`). Graph v26.0. Redirect `http://localhost:53682/callback`
-  (fixed port, listener on 127.0.0.1). Page tokens in the keychain; the 60-day user token is
-  kept only to revoke on disconnect.
+- Platforms get typed connect commands (`connect_bluesky(handle)`, `connect_youtube(credential_id)`),
+  not one generic command. Manual platforms use `add_manual_account(platform, handle)`.
+- 2026-12-12, at the user's request ("make this simpler to set up by removing Facebook ... not
+  mess with Instagram settings"): **Facebook Page dropped** and **Instagram is Assisted Manual**.
+  Reason: every Instagram API path needs a Business/Creator account, and the only one without a
+  Page (Instagram Login) needs a public `video_url` (no local upload), which breaks no-cloud.
+  The automatic Meta code (Graph v26.0, `localhost:53682` redirect, rupload) stays on branch
+  `phase-4-meta`. `PlatformId::FacebookPage` remains so DB CHECK constraints parse, but
+  `is_offered()` is false: not in the catalog, refused by credentials and accounts.
+- Assisted Manual flow: a manual job stays `pending` (runner and resume skip it). Dashboard
+  `manual_caption` -> clipboard -> `start_manual_post` (opens instagram.com, reveals the file);
+  `mark_posted` does pending -> processing -> `limited`, error_code `manual`, URL = pasted
+  `/reel/` or `/p/` link on www.instagram.com, else the profile.
 - Phase 0 live verification is **not done**: it needs the user's developer
   accounts (checklist: `docs/verification-2026-12.md`). Platform facts in
   `catalog.rs` are the 2026-12-10 research values.
@@ -42,7 +49,8 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 | Phase 2 UI | Compose (grapheme counter), Dashboard (polling, retry, open post), Accounts (connect, cancel, disconnect), nav |
 | Phase 2W (Windows) | `media::process::quiet_command` (CREATE_NO_WINDOW), `dunce` paths, bundled-FFmpeg folder = exe folder, keychain stores raw UTF-8 bytes (Windows UTF-16 bug fixed), pinned FFmpeg 9.1 GPL sidecars (`scripts/fetch-ffmpeg-windows.sh`), `tauri.windows.conf.json` (NSIS, per user), `windows-installer.yml` with installed-app smoke test, GPL `LICENSE`, `docs/INSTALL-windows.md`. CI green on windows-2022, ubuntu-24.04, macos-latest. Installer 61 MB. Evidence: `docs/tdd/phase-2w-windows.tdd.md` |
 | Phase 3 (YouTube) | `oauth/oauth2.rs` (generic auth code + PKCE, loopback, refresh, revoke), `adapters/registry.rs`, `adapters/youtube/{mod,auth,metadata,upload}.rs` (resumable upload, session pinned to Google's host, Shorts check, quota and reauth mapping), `jobs::mark_limited`, runner dispatch by platform, `connect_youtube` command, Accounts cards per platform, Compose YouTube section, Dashboard limited state, `docs/setup/youtube.md`. 291 Rust tests, 94.92% lines; 78 UI tests, 99.38% lines. Evidence: `docs/tdd/phase-3-youtube.tdd.md` |
-| Phase 4 (Meta) | `oauth::loopback::LoopbackHost` (localhost redirects), `oauth2::Provider` fixed port and host plus Meta error objects, `adapters/meta/{mod,auth,instagram,facebook}.rs` (Connect Meta, IG Reels resumable upload with publish-limit check and crash reconciliation, FB Page Reel or Page video), registry and runner dispatch, `connect_meta` command, Accounts Meta card, Compose Instagram counters and share to feed, Facebook Reel hint, Settings Meta label, `docs/setup/meta.md`. 340 Rust tests, 95.13% lines; 90 UI tests, 99.45% lines. Evidence: `docs/tdd/phase-4-meta.tdd.md` |
+| Phase 4 (Meta, superseded; on branch `phase-4-meta` only) | `oauth::loopback::LoopbackHost` (localhost redirects), `oauth2::Provider` fixed port and host plus Meta error objects, `adapters/meta/{mod,auth,instagram,facebook}.rs` (Connect Meta, IG Reels resumable upload with publish-limit check and crash reconciliation, FB Page Reel or Page video), registry and runner dispatch, `connect_meta` command, Accounts Meta card, Compose Instagram counters and share to feed, Facebook Reel hint, Settings Meta label, `docs/setup/meta.md`. 340 Rust tests, 95.13% lines; 90 UI tests, 99.45% lines. Evidence: `docs/tdd/phase-4-meta.tdd.md` |
+| Phase 4 rework (Instagram assisted) | Meta API code removed (`adapters/meta`, `connect_meta`, share to feed, Facebook UI). `adapters/instagram.rs` (Reels limits, username and post-link checks), `accounts::add_manual`, `jobs::mark_posted`, `registry::is_manual`, runner skips manual jobs, commands `add_manual_account`, `manual_caption`, `start_manual_post`, `mark_posted`, Accounts username form, Dashboard Post on Instagram and Mark as posted, `docs/setup/instagram.md`. 319 Rust tests, 94.89% lines; 90 UI tests, 98.99% lines. Evidence: `docs/tdd/phase-4-instagram.tdd.md` |
 | Phase 2 checks | 237 Rust tests, 95.19% lines; 63 UI tests, 99.27% lines / 91.12% branches; smoke launch OK. Evidence: `docs/tdd/phase-2-bluesky.tdd.md` |
 
 ## Environment notes (non-obvious)
@@ -72,10 +80,10 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 ## Next
 
 1. The user installs the installer from the latest green **windows-installer** run on
-   `phase-4-meta` (`docs/INSTALL-windows.md`), follows `docs/setup/meta.md`, clicks Connect
-   Meta, and publishes a vertical clip under 60 s to Instagram and the Page. Record in
-   `docs/verification-2026-12.md` rows 7 to 11: redirect accepted, rupload worked, quota_total,
-   Reel vs video, and whether Meta wanted a login configuration instead of `scope`.
+   `phase-4-instagram` (`docs/INSTALL-windows.md`), adds their Instagram username, publishes,
+   clicks Post on Instagram, shares on instagram.com, and clicks Mark as posted
+   (`docs/setup/instagram.md`). Record any instagram.com size or length refusal in
+   `docs/verification-2026-12.md` row 9.
 2. Still pending from Phase 3: the live YouTube run (Short or not; Public kept private or not)
    and the live Bluesky run.
 3. Phase 5: TikTok (PLAN.md section 9). Start with the vendor-doc check (Desktop Login Kit

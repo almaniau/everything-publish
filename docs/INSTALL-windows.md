@@ -27,11 +27,11 @@ FFmpeg is included, so you don't need to install it. Fanout finds the bundled `f
 2. In **Accounts**, connect at least one account:
    - **Bluesky**: enter your handle and click **Connect**.
    - **YouTube**: one-time Google setup first, see [setup/youtube.md](setup/youtube.md); then click **Connect YouTube**.
-   - **Instagram and Facebook Page**: one-time Meta app setup first, see [setup/meta.md](setup/meta.md); then click **Connect Meta** on the Facebook Page card. One sign-in adds every Page you grant and the Instagram account linked to each.
+   - **Instagram**: type your username and click **Add Instagram**. No setup and no changes to your Instagram account; see [setup/instagram.md](setup/instagram.md).
 
-   Your browser opens the platform's sign-in page. After you approve, the browser hands the sign-in back to Fanout on a one-time address on your own computer (`127.0.0.1`, or `localhost` for Meta), which no other device can reach.
-3. In **Compose**, click **Choose video…**, write the post, tick the accounts, and fill in what each platform asks for (YouTube: title, who can see it, and made for kids; Instagram: share to feed or not). Click **Publish now**.
-4. Watch progress in **Dashboard**. **Open post** opens the post on bsky.app, youtube.com, instagram.com, or facebook.com. "Published with limits" means the platform accepted the post with a restriction, which the row explains.
+   For Bluesky and YouTube, your browser opens the platform's sign-in page. After you approve, the browser hands the sign-in back to Fanout on a one-time address on your own computer (`127.0.0.1`), which no other device can reach.
+3. In **Compose**, click **Choose video…**, write the post, tick the accounts, and fill in what each platform asks for (YouTube: title, who can see it, and made for kids). Click **Publish now**.
+4. Watch progress in **Dashboard**. Instagram posts wait for you: click **Post on Instagram**, share it on instagram.com, then click **Mark as posted** ([setup/instagram.md](setup/instagram.md)). **Open post** opens the post on bsky.app, youtube.com, or instagram.com. "Published with limits" means the platform accepted the post with a restriction, which the row explains.
 
 TikTok and more show as **Coming soon** on the Accounts page; see the roadmap in `docs/PLAN.md` section 9.
 
