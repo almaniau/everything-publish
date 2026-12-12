@@ -33,14 +33,17 @@ delete the waiting drafts in the TikTok app, then click **Retry**.
 1. Go to <https://developers.tiktok.com/> and log in (any TikTok account works).
 2. **Manage apps > Connect an app**. Name it `Fanout`. Category: anything that fits (for
    example **Video**). Description: `Personal tool that sends my videos to my TikTok drafts.`
-3. Fill in the links (until the branch is merged, they point at the `phase-5-tiktok` branch;
-   after merging, replace `phase-5-tiktok` with `main`):
-   - **Terms of Service URL:**
-     `https://github.com/almaniau/everything-publish/blob/phase-5-tiktok/docs/terms.md`
-   - **Privacy Policy URL:**
-     `https://github.com/almaniau/everything-publish/blob/phase-5-tiktok/docs/privacy.md`
-4. Platforms: tick **Desktop**. In **Configure for Web/Desktop**, set **Web/Desktop URL** to
-   `https://github.com/almaniau/everything-publish`.
+3. TikTok checks the app's links by fetching a file from them, and github.com repository pages
+   cannot serve one, so the links use the project's free GitHub Pages site. Once, on GitHub:
+   **Settings > Pages > Build and deployment**: Source **Deploy from a branch**, branch
+   `phase-5-tiktok` (after merging: `main`), folder **/docs**, **Save**. After a minute,
+   <https://almaniau.github.io/everything-publish/> shows the Fanout home page.
+4. In the TikTok form:
+   - **Terms of Service URL:** `https://almaniau.github.io/everything-publish/terms.html`
+   - **Privacy Policy URL:** `https://almaniau.github.io/everything-publish/privacy.html`
+   - Platforms: tick **Desktop**. **Web/Desktop URL:** `https://almaniau.github.io/everything-publish/`
+   - When TikTok asks you to **Verify URL prefix**, download its `tiktok....txt` file, add it to
+     the repository's `docs/` folder (already done for this app), and click **Verify**.
 5. Click **Save** (top right). Do **not** click Submit for review yet; see A3.
 
 ### A2. Add Login Kit and the Content Posting API
