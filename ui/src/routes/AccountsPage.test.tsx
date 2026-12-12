@@ -5,6 +5,8 @@ import {
   blueskyAccount,
   catalog,
   instagramAccount,
+  tiktokAccount,
+  ttCredential,
   youtubeAccount,
   ytCredential,
 } from '../test/fixtures';
@@ -14,7 +16,8 @@ const api = {
   listAccounts: vi.fn(),
   connectBluesky: vi.fn(),
   connectYoutube: vi.fn(),
-  youtubeSetup: vi.fn(),
+  connectTiktok: vi.fn(),
+  signInSetup: vi.fn(),
   addManualAccount: vi.fn(),
   platformCatalog: vi.fn(),
   listCredentials: vi.fn(),
@@ -34,7 +37,7 @@ beforeEach(() => {
   api.disconnectAccount.mockResolvedValue(undefined);
   api.platformCatalog.mockResolvedValue(catalog);
   api.listCredentials.mockResolvedValue([ytCredential]);
-  api.youtubeSetup.mockResolvedValue({ built_in: false });
+  api.signInSetup.mockResolvedValue({ youtube: false, tiktok: false });
 });
 
 describe('AccountsPage', () => {
@@ -132,7 +135,7 @@ describe('AccountsPage', () => {
 
   it('connects YouTube in one click when Google sign-in is built in', async () => {
     api.listCredentials.mockResolvedValue([]);
-    api.youtubeSetup.mockResolvedValue({ built_in: true });
+    api.signInSetup.mockResolvedValue({ youtube: true, tiktok: false });
     api.connectYoutube.mockResolvedValue(youtubeAccount);
     const user = userEvent.setup();
     render(<AccountsPage onOpenSettings={vi.fn()} />);
@@ -163,6 +166,41 @@ describe('AccountsPage', () => {
     render(<AccountsPage onOpenSettings={vi.fn()} />);
     await user.click(await screen.findByRole('button', { name: /connect youtube/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/no youtube channel/i);
+  });
+
+  it('connects TikTok in one click when TikTok sign-in is built in', async () => {
+    api.signInSetup.mockResolvedValue({ youtube: false, tiktok: true });
+    api.connectTiktok.mockResolvedValue(tiktokAccount);
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    const card = (await screen.findByRole('heading', { name: 'TikTok' })).closest('article') as HTMLElement;
+    expect(card).toHaveTextContent(/drafts/i);
+    expect(card).toHaveTextContent(/phone/i);
+    expect(card).not.toHaveTextContent(/coming soon/i);
+    await user.click(within(card).getByRole('button', { name: /connect tiktok/i }));
+    expect(api.connectTiktok).toHaveBeenCalledWith(null);
+    const row = (await screen.findByText('@Ann Creates')).closest('li');
+    expect(row).toHaveTextContent('TikTok');
+  });
+
+  it('connects TikTok with your own client from Settings', async () => {
+    api.listCredentials.mockResolvedValue([ytCredential, ttCredential]);
+    api.connectTiktok.mockResolvedValue(tiktokAccount);
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: /connect tiktok/i }));
+    expect(api.connectTiktok).toHaveBeenCalledWith(ttCredential.id);
+  });
+
+  it('sends TikTok setup to Settings when it is not built in and no client is saved', async () => {
+    const onOpenSettings = vi.fn();
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={onOpenSettings} />);
+    const card = (await screen.findByRole('heading', { name: 'TikTok' })).closest('article') as HTMLElement;
+    expect(within(card).queryByRole('button', { name: /connect tiktok/i })).not.toBeInTheDocument();
+    expect(card).toHaveTextContent(/tiktok client/i);
+    await user.click(within(card).getByRole('button', { name: /open settings/i }));
+    expect(onOpenSettings).toHaveBeenCalled();
   });
 
   it('lists the platforms that are not available yet', async () => {

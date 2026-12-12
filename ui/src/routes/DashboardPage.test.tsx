@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { job, manualJob } from '../test/fixtures';
+import { job, manualJob, tiktokDraftJob } from '../test/fixtures';
 
 const api = {
   listJobs: vi.fn(),
@@ -122,6 +122,33 @@ describe('DashboardPage', () => {
     const rows = await screen.findAllByRole('row');
     expect(rows[1]).toHaveTextContent(/processing/i);
     expect(rows[1]).not.toHaveTextContent(/bluesky/i);
+  });
+
+  it('tells you to finish a TikTok draft on your phone and copies its caption', async () => {
+    api.listJobs.mockResolvedValue([tiktokDraftJob]);
+    api.manualCaption.mockResolvedValue({ caption: 'Dance #fanout' });
+    const user = userEvent.setup();
+    const write = clipboard(() => Promise.resolve());
+    render(<DashboardPage pollMs={60_000} />);
+    const row = (await screen.findByText('@Ann Creates')).closest('tr') as HTMLElement;
+    expect(row).toHaveTextContent(/draft in your tiktok app/i);
+    expect(row).toHaveTextContent(/open tiktok on your phone/i);
+    expect(row).not.toHaveTextContent(/published with limits/i);
+    expect(within(row).queryByRole('button', { name: /open post/i })).not.toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: /copy caption/i }));
+    expect(api.manualCaption).toHaveBeenCalledWith(tiktokDraftJob.id);
+    expect(write).toHaveBeenCalledWith('Dance #fanout');
+    expect(await within(row).findByText(/caption copied/i)).toBeInTheDocument();
+    expect(api.startManualPost).not.toHaveBeenCalled();
+  });
+
+  it('shows a TikTok caption to copy by hand when the clipboard is refused', async () => {
+    api.listJobs.mockResolvedValue([tiktokDraftJob]);
+    const user = userEvent.setup();
+    clipboard(() => Promise.reject(new Error('not allowed')));
+    render(<DashboardPage pollMs={60_000} />);
+    await user.click(await screen.findByRole('button', { name: /copy caption/i }));
+    expect(await screen.findByLabelText(/caption to copy/i)).toHaveValue('New reel #fanout');
   });
 
   it('hands a waiting Instagram post over: caption copied, then Instagram opened', async () => {

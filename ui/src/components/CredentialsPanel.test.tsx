@@ -22,7 +22,7 @@ describe('CredentialsPanel', () => {
   it('offers only platforms that take developer credentials', () => {
     setup();
     const options = within(screen.getByLabelText(/platform/i)).getAllByRole('option').map((o) => o.textContent);
-    expect(options).toEqual(['Mastodon', 'YouTube', 'LinkedIn']);
+    expect(options).toEqual(['Mastodon', 'YouTube', 'TikTok', 'LinkedIn']);
   });
 
   it('shows the free-tier summary for the selected platform', async () => {

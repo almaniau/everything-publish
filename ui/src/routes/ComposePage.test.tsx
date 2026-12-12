@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   blueskyAccount,
   instagramAccount,
+  tiktokAccount,
   job,
   landscape,
   video,
@@ -224,6 +225,35 @@ describe('ComposePage', () => {
       video_id: video.id,
       account_ids: [instagramAccount.id],
       text: 'New reel #fanout',
+      alt: null,
+      title: null,
+      privacy: null,
+      made_for_kids: null,
+    });
+  });
+
+  it('tells you a TikTok video arrives as a draft and checks the caption length', async () => {
+    api.listAccounts.mockResolvedValue([tiktokAccount]);
+    api.publishNow.mockResolvedValue([job]);
+    const user = userEvent.setup();
+    render(<ComposePage onPublished={vi.fn()} />);
+    await user.selectOptions(await screen.findByLabelText(/^video$/i), video.id);
+    expect(screen.queryByText(/draft/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /@Ann Creates/ }));
+    expect(screen.getByText(/as a draft/i)).toHaveTextContent(/phone/i);
+    const caption = screen.getByLabelText(/caption/i);
+    const publish = screen.getByRole('button', { name: /publish now/i });
+    await user.click(caption);
+    await user.paste('x'.repeat(2201));
+    expect(screen.getByText('2201 / 2200')).toHaveClass('over');
+    expect(publish).toBeDisabled();
+    await user.clear(caption);
+    await user.paste('Dance #fanout');
+    await user.click(publish);
+    expect(api.publishNow).toHaveBeenCalledWith({
+      video_id: video.id,
+      account_ids: [tiktokAccount.id],
+      text: 'Dance #fanout',
       alt: null,
       title: null,
       privacy: null,

@@ -20,6 +20,7 @@ export const catalog: PlatformInfo[] = [
   { ...base, id: 'bluesky', label: 'Bluesky', verdict: 'full', summary: 'Free.', requires_client_id: false, requires_client_secret: false, requires_instance_url: false, redirect_mode: 'random' },
   { ...base, id: 'mastodon', label: 'Mastodon', verdict: 'full', summary: 'Server limits.', requires_client_id: false, requires_client_secret: false, requires_instance_url: true, redirect_mode: 'fixed' },
   { ...base, id: 'youtube', label: 'YouTube', verdict: 'full', summary: 'About 100 uploads per day.', requires_client_id: true, requires_client_secret: true, requires_instance_url: false, redirect_mode: 'random' },
+  { ...base, id: 'tiktok', label: 'TikTok', verdict: 'limited', summary: 'Drafts go to your TikTok app.', requires_client_id: true, requires_client_secret: true, requires_instance_url: false, redirect_mode: 'random' },
   { ...base, id: 'linkedin', label: 'LinkedIn', verdict: 'limited', summary: 'Reconnect every 60 days.', requires_client_id: true, requires_client_secret: true, requires_instance_url: false, redirect_mode: 'fixed' },
   { ...base, id: 'instagram', label: 'Instagram', verdict: 'manual_only', summary: 'No setup.', requires_client_id: false, requires_client_secret: false, requires_instance_url: false, redirect_mode: 'none' },
   { ...base, id: 'x', label: 'X', verdict: 'manual_only', summary: 'No free API.', requires_client_id: false, requires_client_secret: false, requires_instance_url: false, redirect_mode: 'none' },
@@ -134,4 +135,40 @@ export const manualJob: Job = {
   status: 'pending',
   phase: null,
   progress_pct: null,
+};
+
+export const ttCredential: ClientCredential = {
+  ...ytCredential,
+  id: '01930000-0000-7000-8000-000000000002',
+  platform: 'tiktok',
+  client_id: 'awclientkey',
+};
+
+export const tiktokAccount: ConnectedAccount = {
+  ...blueskyAccount,
+  id: '01930000-0000-7000-8000-0000000000ac',
+  platform: 'tiktok',
+  credential_id: ttCredential.id,
+  remote_account_id: 'o-1',
+  handle: 'Ann Creates',
+  display_name: 'Ann Creates',
+  server_url: null,
+  scopes_granted: ['user.info.basic', 'video.upload'],
+  access_expires_at: null,
+};
+
+/** A TikTok video sent to the inbox as a draft. */
+export const tiktokDraftJob: Job = {
+  ...job,
+  id: '01930000-0000-7000-8000-0000000000ca',
+  account_id: tiktokAccount.id,
+  platform: 'tiktok',
+  account_handle: 'Ann Creates',
+  status: 'limited',
+  phase: null,
+  progress_pct: null,
+  remote_id: 'v_inbox_file~1',
+  remote_url: 'https://www.tiktok.com/',
+  error_code: 'draft_inbox',
+  error_message: 'Sent to your TikTok inbox as a draft. Open TikTok on your phone to finish posting.',
 };

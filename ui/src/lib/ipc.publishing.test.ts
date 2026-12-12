@@ -4,6 +4,8 @@ import {
   instagramAccount,
   job,
   manualJob,
+  tiktokAccount,
+  ttCredential,
   video,
   youtubeAccount,
   ytCredential,
@@ -12,7 +14,7 @@ import {
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 
-const { api } = await import('./ipc');
+const { api, MANUAL, PUBLISHABLE } = await import('./ipc');
 
 beforeEach(() => {
   invoke.mockReset();
@@ -47,11 +49,21 @@ describe('publishing ipc', () => {
     invoke.mockResolvedValue(youtubeAccount);
     await expect(api.connectYoutube(null)).resolves.toEqual(youtubeAccount);
     expect(invoke).toHaveBeenLastCalledWith('connect_youtube', { credentialId: null });
-    invoke.mockResolvedValue({ built_in: true });
-    await expect(api.youtubeSetup()).resolves.toEqual({ built_in: true });
-    expect(invoke).toHaveBeenLastCalledWith('youtube_setup', undefined);
-    invoke.mockResolvedValue({ built_in: true, client_id: 'x' });
-    await expect(api.youtubeSetup()).rejects.toThrow();
+    invoke.mockResolvedValue({ youtube: true, tiktok: false });
+    await expect(api.signInSetup()).resolves.toEqual({ youtube: true, tiktok: false });
+    expect(invoke).toHaveBeenLastCalledWith('sign_in_setup', undefined);
+    invoke.mockResolvedValue({ youtube: true, tiktok: false, client_id: 'x' });
+    await expect(api.signInSetup()).rejects.toThrow();
+  });
+
+  it('connects TikTok with the built-in sign-in or a saved client, and can publish there', async () => {
+    invoke.mockResolvedValue(tiktokAccount);
+    await expect(api.connectTiktok(null)).resolves.toEqual(tiktokAccount);
+    expect(invoke).toHaveBeenLastCalledWith('connect_tiktok', { credentialId: null });
+    await api.connectTiktok(ttCredential.id);
+    expect(invoke).toHaveBeenLastCalledWith('connect_tiktok', { credentialId: ttCredential.id });
+    expect(PUBLISHABLE).toContain('tiktok');
+    expect(MANUAL).not.toContain('tiktok');
   });
 
   it('adds Instagram by username and hands over manual posts', async () => {

@@ -1116,6 +1116,20 @@ mod tests {
     }
 
     #[test]
+    fn a_tiktok_draft_hands_over_its_caption_but_other_automatic_posts_do_not() {
+        let st = state();
+        let v = video(&st, 20_000);
+        let tt = account_on(&st, PlatformId::Tiktok, "o-1");
+        let job = publish_now(&st, input(v, vec![tt], "Dance #fanout")).unwrap().remove(0);
+        assert_eq!(caption(&st, job.id).unwrap(), "Dance #fanout");
+        let bsky = account(&st, "did:plc:a");
+        let other = publish_now(&st, input(v, vec![bsky], "hi")).unwrap().remove(0);
+        assert_eq!(caption(&st, other.id).unwrap_err().code, ErrorCode::Invalid);
+        let ig = ig_job(&st);
+        assert_eq!(caption(&st, ig.id).unwrap(), "New reel #fanout");
+    }
+
+    #[test]
     fn a_manual_post_hands_over_the_caption_the_file_and_instagram() {
         let st = state();
         let job = ig_job(&st);
