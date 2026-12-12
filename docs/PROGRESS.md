@@ -46,6 +46,10 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
   `sign_in_setup -> {youtube, tiktok}` replaced `youtube_setup`; `client_for(platform)` replaced
   `youtube_client`. OAuth `Dialect::Tiktok`: `client_key`, comma scopes, hex PKCE, errors in a
   200 body, revoke with key and secret.
+- 2026-12-12: Shorts need no extra option. The user's friend mainly uploads Shorts, filmed
+  vertically; YouTube makes vertical or square videos of 3 minutes or less Shorts on its own and
+  Compose already says which one an upload becomes. The user confirmed **vertical-only is fine**:
+  no crop-to-vertical conversion.
 - Phase 0 live verification is **not done**: it needs the user's developer
   accounts (checklist: `docs/verification-2026-12.md`). Platform facts in
   `catalog.rs` are the 2026-12-10 research values.
@@ -112,5 +116,4 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
    the user clicks Connect TikTok and publishes one video. Record verification rows 5 and 6
    (inbox upload from a sandbox app; desktop redirect and hex PKCE accepted). If the sandbox
    refuses inbox upload, submit the app for review.
-5. YouTube Shorts option (the user's friend mainly uploads Shorts): requested 2026-12-12.
-6. Phase 6: media pipeline (PLAN.md section 9).
+5. Phase 6: media pipeline (PLAN.md section 9).
