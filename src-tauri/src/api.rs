@@ -353,7 +353,13 @@ mod tests {
 
     #[test]
     fn catalog_is_exposed() {
-        assert_eq!(platform_catalog().len(), PlatformId::ALL.len());
+        let catalog = platform_catalog();
+        assert_eq!(
+            catalog.len(),
+            PlatformId::ALL.len() - 1,
+            "every platform but Facebook Pages"
+        );
+        assert!(catalog.iter().all(|p| p.id != PlatformId::FacebookPage));
     }
 
     fn rusqlite_error() -> fanout_core::db::SqlError {

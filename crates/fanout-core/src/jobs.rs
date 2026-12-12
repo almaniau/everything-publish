@@ -104,7 +104,7 @@ impl Privacy {
 /// ignored by its adapter; new fields default so older rows still parse.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedMetadata {
-    /// Post text (Bluesky), video description (YouTube, Facebook), or caption (Instagram).
+    /// Post text (Bluesky), video description (YouTube), or caption (Instagram).
     pub text: String,
     pub alt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,9 +113,6 @@ pub struct ResolvedMetadata {
     pub privacy: Option<Privacy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_for_kids: Option<bool>,
-    /// Instagram: also show the Reel in the profile feed (default yes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub share_to_feed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -370,6 +367,16 @@ pub fn mark_limited(db: &Db, id: Uuid, remote_id: &str, remote_url: &str, code: 
         Some(code),
         &[&remote_id, &remote_url, &now, &code, &message],
     )
+}
+
+/// The user posted an Assisted Manual job themselves; `url` is their post (or profile) link.
+pub fn mark_posted(db: &Db, id: Uuid, url: &str) -> CoreResult<()> {
+    if !claim(db, id)? {
+        return Err(CoreError::Conflict(
+            "This post is not waiting for you to post it.".into(),
+        ));
+    }
+    mark_limited(db, id, "manual", url, "manual", "You posted this yourself.")
 }
 
 /// Record a failure. `NeedsReauth` parks the job; everything else fails it (automatic

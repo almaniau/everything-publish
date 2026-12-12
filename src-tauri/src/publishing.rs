@@ -1,9 +1,9 @@
-//! Command logic: accounts (Bluesky, YouTube, and Meta connect), videos, and publish jobs.
+//! Command logic: accounts (Bluesky and YouTube connect, Instagram added by name), videos, and
+//! publish jobs.
 //! Plain functions over [`AppState`]; `commands.rs` adds the window glue and task spawning.
 
 use fanout_core::accounts::{self, ConnectedAccount};
 use fanout_core::adapters::bluesky::auth as bsky_auth;
-use fanout_core::adapters::meta::auth as meta_auth;
 use fanout_core::adapters::registry;
 use fanout_core::adapters::youtube::auth as yt_auth;
 use fanout_core::catalog;
@@ -110,34 +110,6 @@ pub async fn connect_youtube(
     Ok(yt_auth::save(&mut db, secrets.as_ref(), &connected)?)
 }
 
-/// Interactive Meta sign-in with the user's own Meta app (from Settings). Saves one account
-/// per Facebook Page granted and one per Instagram professional account linked to it.
-/// Fails closed without the keychain, and checks the credential before opening a browser.
-pub async fn connect_meta(
-    state: &AppState,
-    browser: &dyn Browser,
-    credential_id: Uuid,
-) -> ApiResult<Vec<ConnectedAccount>> {
-    let secrets = secrets(state)?.clone();
-    let (client, port) = meta_auth::load_client(&*db(state)?, secrets.as_ref(), credential_id)?;
-    let cancel = begin_connect(state)?;
-    let result = meta_auth::connect(
-        &state.http,
-        &state.meta,
-        &client,
-        credential_id,
-        port,
-        browser,
-        &state.loopback,
-        cancel.clone(),
-    )
-    .await;
-    end_connect(state, &cancel);
-    let connected = result?;
-    let mut db = db(state)?;
-    Ok(meta_auth::save(&mut db, secrets.as_ref(), &connected)?)
-}
-
 /// Register a new sign-in attempt, cancelling any older one.
 fn begin_connect(state: &AppState) -> ApiResult<CancellationToken> {
     let cancel = CancellationToken::new();
@@ -173,9 +145,6 @@ pub async fn disconnect_account(state: &AppState, id: Uuid) -> ApiResult<()> {
     match platform {
         PlatformId::Youtube => {
             Ok(yt_auth::disconnect(&state.http, &state.youtube, &state.db, secrets.as_ref(), id).await?)
-        }
-        PlatformId::FacebookPage | PlatformId::Instagram => {
-            Ok(meta_auth::disconnect(&state.http, &state.meta, &state.db, secrets.as_ref(), id).await?)
         }
         _ => Ok(bsky_auth::disconnect(&state.http, &state.nonces, &state.db, secrets.as_ref(), id).await?),
     }
@@ -216,9 +185,6 @@ pub struct PublishInput {
     /// YouTube "made for kids" declaration; required, never defaulted.
     #[serde(default)]
     pub made_for_kids: Option<bool>,
-    /// Instagram: also show the reel in the profile grid. Unset means yes.
-    #[serde(default)]
-    pub share_to_feed: Option<bool>,
 }
 
 /// Validate for every target platform with its own rules, then create pending jobs.
@@ -245,7 +211,6 @@ pub fn publish_now(state: &AppState, input: PublishInput) -> ApiResult<Vec<Job>>
         title: trimmed(input.title),
         privacy: input.privacy,
         made_for_kids: input.made_for_kids,
-        share_to_feed: input.share_to_feed,
     };
     let media = video.media_info();
     let issues: Vec<String> = platforms
@@ -304,7 +269,6 @@ pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {
         endpoints: state.bluesky.clone(),
         poll: state.poll,
         youtube: state.youtube.clone(),
-        meta: state.meta.clone(),
     })
 }
 
@@ -325,7 +289,6 @@ pub fn resume_jobs(state: &AppState) -> ApiResult<Vec<Uuid>> {
 mod tests {
     use super::*;
     use fanout_core::accounts::{AccountTokens, NewAccount};
-    use fanout_core::adapters::meta::Endpoints as MetaEndpoints;
     use fanout_core::adapters::youtube::Endpoints as YoutubeEndpoints;
     use fanout_core::credentials::{self, NewClientCredential};
     use fanout_core::db::Db;
@@ -400,7 +363,6 @@ mod tests {
             title: None,
             privacy: None,
             made_for_kids: None,
-            share_to_feed: None,
         }
     }
 
@@ -414,7 +376,7 @@ mod tests {
     }
 
     fn account_on(st: &AppState, platform: PlatformId, remote: &str) -> Uuid {
-        let cred = credential_for(st, platform.credential_platform(), Some("s"));
+        let cred = credential_for(st, platform, Some("s"));
         let mut guard = st.db.lock().unwrap();
         let secrets = st.secrets.as_ref().unwrap();
         let new = NewAccount {
@@ -458,8 +420,7 @@ mod tests {
             client_id: "123.apps.googleusercontent.com".into(),
             client_secret: secret.map(SecretString::new),
             redirect_mode: None,
-            // Meta apps use a fixed localhost redirect.
-            redirect_port: (platform == PlatformId::FacebookPage).then_some(53682),
+            redirect_port: None,
             instance_url: None,
         };
         credentials::create(&mut guard, st.secrets.as_ref().unwrap().as_ref(), new)
@@ -757,132 +718,6 @@ mod tests {
         let id = account_on(&st, PlatformId::Youtube, "UC1");
         disconnect_account(&st, id).await.unwrap();
         assert!(list_accounts(&st).unwrap().is_empty());
-    }
-
-    fn meta_credential(st: &AppState, port: u16) -> Uuid {
-        let mut guard = st.db.lock().unwrap();
-        let new = NewClientCredential {
-            platform: PlatformId::FacebookPage,
-            client_id: "1234567890".into(),
-            client_secret: Some(SecretString::new("msecret")),
-            redirect_mode: None,
-            redirect_port: Some(port),
-            instance_url: None,
-        };
-        credentials::create(&mut guard, st.secrets.as_ref().unwrap().as_ref(), new)
-            .unwrap()
-            .id
-    }
-
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
-
-    #[tokio::test]
-    async fn connect_meta_fails_closed_without_keychain_and_before_any_browser() {
-        let st = AppState::with_parts(Db::open_in_memory().unwrap(), Err("no secret service".into()));
-        let browser = RecordingBrowser::default();
-        let e = connect_meta(&st, &browser, Uuid::now_v7()).await.unwrap_err();
-        assert_eq!(e.code, ErrorCode::KeychainUnavailable);
-        assert!(browser.opened.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn connect_meta_needs_the_saved_meta_app() {
-        let st = state();
-        let browser = RecordingBrowser::default();
-        let e = connect_meta(&st, &browser, Uuid::now_v7()).await.unwrap_err();
-        assert_eq!(e.code, ErrorCode::NotFound);
-        assert!(browser.opened.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn connect_meta_saves_each_page_and_its_instagram_account() {
-        let server = MockServer::start().await;
-        let mut st = state();
-        st.meta = MetaEndpoints::local(&server.uri());
-        st.loopback.timeout = Duration::from_secs(10);
-        let cred = meta_credential(&st, free_port());
-        Mock::given(path("/graph/oauth/access_token"))
-            .and(body_string_contains("grant_type=authorization_code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "short-user", "token_type": "bearer", "expires_in": 3600
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/graph/oauth/access_token"))
-            .and(body_string_contains("grant_type=fb_exchange_token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "long-user", "token_type": "bearer", "expires_in": 5_183_944
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/graph/me/accounts"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [
-                {"id": "P1", "name": "My Page", "access_token": "page-1",
-                 "instagram_business_account": {"id": "IG1", "username": "me.reels"}}
-            ]})))
-            .mount(&server)
-            .await;
-        let saved = connect_meta(&st, &CallbackBrowser::new("mcode"), cred).await.unwrap();
-        let platforms: Vec<_> = saved.iter().map(|a| a.platform).collect();
-        assert_eq!(platforms, vec![PlatformId::FacebookPage, PlatformId::Instagram]);
-        assert!(st.connect_cancel.lock().unwrap().is_none());
-        assert_eq!(list_accounts(&st).unwrap().len(), 2);
-        let secrets = st.secrets.as_ref().unwrap();
-        let ig = saved.iter().find(|a| a.platform == PlatformId::Instagram).unwrap();
-        assert_eq!(
-            secrets.get(&SecretKey::AccessToken(ig.id)).unwrap().unwrap().expose(),
-            "page-1"
-        );
-    }
-
-    #[tokio::test]
-    async fn disconnecting_the_last_meta_account_revokes_fanouts_access() {
-        let server = MockServer::start().await;
-        let mut st = state();
-        st.meta = MetaEndpoints::local(&server.uri());
-        Mock::given(method("DELETE"))
-            .and(path("/graph/me/permissions"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"success": true})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let id = account_on(&st, PlatformId::Instagram, "IG1");
-        disconnect_account(&st, id).await.unwrap();
-        assert!(list_accounts(&st).unwrap().is_empty());
-    }
-
-    #[test]
-    fn publish_now_stores_the_instagram_share_to_feed_choice() {
-        let st = state();
-        let (a, v) = (account_on(&st, PlatformId::Instagram, "IG1"), video(&st, 20_000));
-        let job = publish_now(
-            &st,
-            PublishInput {
-                share_to_feed: Some(false),
-                ..input(v, vec![a], "caption")
-            },
-        )
-        .unwrap()
-        .remove(0);
-        assert_eq!(job.platform, "instagram");
-        assert_eq!(job.metadata.share_to_feed, Some(false));
-    }
-
-    #[test]
-    fn runner_ctx_uses_the_apps_meta_endpoints() {
-        let mut st = state();
-        st.meta = MetaEndpoints::local("http://127.0.0.1:9");
-        assert_eq!(
-            runner_ctx(&st).unwrap().meta.graph.as_str(),
-            "http://127.0.0.1:9/graph/"
-        );
     }
 
     #[test]

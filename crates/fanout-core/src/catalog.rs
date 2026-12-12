@@ -57,9 +57,9 @@ pub fn info(p: PlatformId) -> PlatformInfo {
             "Free for Pages you manage, with your Meta app left in Development mode. Personal profiles are not supported.",
         ),
         Instagram => (
-            "Instagram Reels",
-            Verdict::Limited,
-            "Business or Creator account linked to a Facebook Page required. About 50 posts per 24 hours.",
+            "Instagram",
+            Verdict::ManualOnly,
+            "No setup and no account changes. Fanout prepares each post; you click Share on Instagram.",
         ),
         Tiktok => (
             "TikTok",
@@ -90,9 +90,19 @@ pub fn info(p: PlatformId) -> PlatformInfo {
     }
 }
 
-/// Every platform in wizard order: fully supported first.
+/// Every offered platform in wizard order: fully supported first.
 pub fn all() -> Vec<PlatformInfo> {
-    PlatformId::ALL.into_iter().map(info).collect()
+    let mut all: Vec<PlatformInfo> = PlatformId::ALL
+        .into_iter()
+        .filter(|p| p.is_offered())
+        .map(info)
+        .collect();
+    all.sort_by_key(|i| match i.verdict {
+        Verdict::Full => 0,
+        Verdict::Limited => 1,
+        Verdict::ManualOnly => 2,
+    });
+    all
 }
 
 #[cfg(test)]

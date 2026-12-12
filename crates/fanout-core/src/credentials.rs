@@ -47,15 +47,12 @@ fn invalid(msg: impl Into<String>) -> CoreError {
 
 fn validate(new: &NewClientCredential) -> CoreResult<Validated> {
     let p = new.platform;
+    if !p.is_offered() {
+        return Err(invalid(format!("{p} is not supported")));
+    }
     if p.is_manual_only() {
         return Err(invalid(format!(
-            "{p} has no free API; it is supported through Assisted Manual mode only"
-        )));
-    }
-    if p.credential_platform() != p {
-        return Err(invalid(format!(
-            "{p} signs in with your Meta app: add the Meta App ID and secret under {} instead",
-            p.credential_platform()
+            "{p} is posted through Assisted Manual mode and needs no developer credentials"
         )));
     }
     if !p.requires_client_id() && !p.requires_instance_url() {

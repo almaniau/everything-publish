@@ -1,17 +1,22 @@
 //! Which platforms can publish, and the per-platform rules the app checks before a job is
 //! created. The runner dispatches on the same `PlatformId`.
 
-use super::{bluesky, meta, youtube};
+use super::{bluesky, instagram, youtube};
 use crate::jobs::ResolvedMetadata;
 use crate::media::probe::MediaInfo;
 use crate::platform::PlatformId;
 
-/// Platforms with a working publish path in this build.
+/// Platforms with a working publish path in this build (automatic or Assisted Manual).
 pub fn can_publish(platform: PlatformId) -> bool {
     matches!(
         platform,
-        PlatformId::Bluesky | PlatformId::Youtube | PlatformId::Instagram | PlatformId::FacebookPage
+        PlatformId::Bluesky | PlatformId::Youtube | PlatformId::Instagram
     )
+}
+
+/// Jobs the user posts themselves: the runner leaves them pending until marked posted.
+pub fn is_manual(platform: PlatformId) -> bool {
+    platform.is_manual_only()
 }
 
 /// Problems with this metadata and file for `platform`, as user-facing sentences.
@@ -19,8 +24,7 @@ pub fn validate(platform: PlatformId, meta: &ResolvedMetadata, media: &MediaInfo
     match platform {
         PlatformId::Bluesky => bluesky::post::validate(&meta.text, meta.alt.as_deref(), media),
         PlatformId::Youtube => youtube::metadata::validate(meta, media),
-        PlatformId::Instagram => meta::instagram::validate(meta, media),
-        PlatformId::FacebookPage => meta::facebook::validate(meta, media),
+        PlatformId::Instagram => instagram::validate(meta, media),
         other => vec![format!("Publishing to {} is not available yet.", other.as_str())],
     }
 }
@@ -31,7 +35,6 @@ pub fn post_hosts(platform: PlatformId) -> &'static [&'static str] {
         PlatformId::Bluesky => &["bsky.app"],
         PlatformId::Youtube => &["www.youtube.com"],
         PlatformId::Instagram => &["www.instagram.com"],
-        PlatformId::FacebookPage => &["www.facebook.com"],
         _ => &[],
     }
 }

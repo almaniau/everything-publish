@@ -59,16 +59,14 @@ impl PlatformId {
     pub fn default_redirect_mode(self) -> RedirectMode {
         match self {
             PlatformId::Youtube | PlatformId::Tiktok | PlatformId::Bluesky => RedirectMode::Random,
-            PlatformId::FacebookPage | PlatformId::Instagram | PlatformId::Linkedin | PlatformId::Mastodon => {
-                RedirectMode::Fixed
-            }
-            PlatformId::X => RedirectMode::None,
+            PlatformId::FacebookPage | PlatformId::Linkedin | PlatformId::Mastodon => RedirectMode::Fixed,
+            PlatformId::X | PlatformId::Instagram => RedirectMode::None,
         }
     }
 
     /// Whether the user must supply their own developer-app client ID.
     pub fn requires_client_id(self) -> bool {
-        !matches!(self, PlatformId::Bluesky | PlatformId::Mastodon | PlatformId::X)
+        !self.is_manual_only() && !matches!(self, PlatformId::Bluesky | PlatformId::Mastodon)
     }
 
     /// Whether the platform's token endpoint needs a client secret for this app type.
@@ -81,18 +79,16 @@ impl PlatformId {
         self == PlatformId::Mastodon
     }
 
-    /// Platforms that can only be used through Assisted Manual mode.
+    /// Platforms used through Assisted Manual mode: Fanout prepares the post and the user posts
+    /// it. X has no free API; Instagram's API needs a Business account and a Facebook Page.
     pub fn is_manual_only(self) -> bool {
-        self == PlatformId::X
+        matches!(self, PlatformId::X | PlatformId::Instagram)
     }
 
-    /// The platform whose developer credential signs this platform in. Instagram signs in
-    /// through the same Meta app (Facebook Login) as Facebook Pages.
-    pub fn credential_platform(self) -> PlatformId {
-        match self {
-            PlatformId::Instagram => PlatformId::FacebookPage,
-            other => other,
-        }
+    /// Whether the app offers the platform at all. Facebook Pages were dropped on 2026-12-12;
+    /// the id stays so stored rows still parse.
+    pub fn is_offered(self) -> bool {
+        self != PlatformId::FacebookPage
     }
 }
 

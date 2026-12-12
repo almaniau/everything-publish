@@ -18,7 +18,6 @@
     "allow-list-accounts",
     "allow-connect-bluesky",
     "allow-connect-youtube",
-    "allow-connect-meta",
     "allow-cancel-connect",
     "allow-disconnect-account",
     "allow-choose-video",

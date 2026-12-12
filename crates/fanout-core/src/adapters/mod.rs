@@ -2,7 +2,6 @@
 
 pub mod bluesky;
 pub mod instagram;
-pub mod meta;
 pub mod registry;
 pub mod youtube;
 

@@ -1,5 +1,5 @@
 //! Generic OAuth 2.0 authorization-code flow for desktop apps (RFC 6749, RFC 7636 PKCE,
-//! RFC 8252 loopback redirect). Used by Google (YouTube) now, and by Meta and TikTok later.
+//! RFC 8252 loopback redirect). Used by Google (YouTube) now, and by TikTok and LinkedIn later.
 //!
 //! The client ID and optional secret are the user's own (bring your own credentials). Tokens
 //! are returned to the caller, which stores them only in the OS keychain.
@@ -108,18 +108,6 @@ async fn token_request(
     let status = resp.status();
     let body = read_json(resp).await?;
     if !status.is_success() {
-        // Meta (Graph API) sends an error object instead of an RFC 6749 error string.
-        if let Some(err) = body.get("error").filter(|e| e.is_object()) {
-            let code = err.get("code").and_then(serde_json::Value::as_i64).unwrap_or_default();
-            return Err(match code {
-                1 | 101 => AuthError::Invalid(format!(
-                    "{} rejected the app ID or secret. Check them in Settings.",
-                    provider.name
-                )),
-                100 | 190 => AuthError::InvalidGrant,
-                _ => AuthError::Protocol(format!("token endpoint returned {status} (error {code})")),
-            });
-        }
         let code = body.get("error").and_then(|e| e.as_str()).unwrap_or_default();
         return Err(match code {
             "invalid_grant" => AuthError::InvalidGrant,
@@ -343,34 +331,6 @@ mod tests {
             .await;
         let r = refresh(&http_client(), &p, &client(), &SecretString::new("old")).await;
         assert!(matches!(r, Err(AuthError::Protocol(_))), "{r:?}");
-    }
-
-    #[tokio::test]
-    async fn meta_style_error_objects_map_to_actionable_errors() {
-        let server = MockServer::start().await;
-        let p = provider(&server.uri());
-        Mock::given(path("/token"))
-            .and(body_string_contains("code=bad"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
-                "message": "Invalid verification code format.", "type": "OAuthException", "code": 100
-            }})))
-            .mount(&server)
-            .await;
-        Mock::given(path("/token"))
-            .and(body_string_contains("code=client"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
-                "message": "Error validating client secret.", "type": "OAuthException", "code": 1
-            }})))
-            .mount(&server)
-            .await;
-        let pending = authorization_request(&p, &client(), "http://localhost:1/callback");
-        let r = exchange_code(&http_client(), &p, &client(), &pending, &SecretString::new("bad")).await;
-        assert!(matches!(r, Err(AuthError::InvalidGrant)), "{r:?}");
-        let r = exchange_code(&http_client(), &p, &client(), &pending, &SecretString::new("client")).await;
-        match r {
-            Err(AuthError::Invalid(m)) => assert!(m.contains("Settings"), "{m}"),
-            other => panic!("{other:?}"),
-        }
     }
 
     #[tokio::test]

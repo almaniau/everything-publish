@@ -112,15 +112,6 @@ pub async fn connect_youtube<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn connect_meta<R: Runtime>(
-    app: AppHandle<R>,
-    state: State<'_, AppState>,
-    credential_id: Uuid,
-) -> ApiResult<Vec<ConnectedAccount>> {
-    publishing::connect_meta(&state, &SystemBrowser(app), credential_id).await
-}
-
-#[tauri::command]
 pub fn cancel_connect(state: State<'_, AppState>) {
     publishing::cancel_connect(&state);
 }

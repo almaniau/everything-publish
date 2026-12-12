@@ -123,7 +123,6 @@ mod tests {
             title: Some("My clip".into()),
             privacy: Some(Privacy::Unlisted),
             made_for_kids: Some(false),
-            share_to_feed: None,
         }
     }
 

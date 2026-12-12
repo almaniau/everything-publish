@@ -51,6 +51,9 @@ fn write_tokens(secrets: &dyn SecretStore, id: Uuid, tokens: &AccountTokens) -> 
 
 fn validate(db: &Db, new: &NewAccount) -> CoreResult<()> {
     let p = new.platform;
+    if !p.is_offered() {
+        return Err(CoreError::Invalid(format!("{p} is not supported")));
+    }
     if p.is_manual_only() {
         return Err(CoreError::Invalid(format!(
             "{p} accounts cannot be connected; use Assisted Manual mode"
@@ -64,7 +67,7 @@ fn validate(db: &Db, new: &NewAccount) -> CoreResult<()> {
         None => Ok(()),
         Some(cid) => {
             let cred = credentials::get(db, cid)?;
-            if cred.platform != p.credential_platform() {
+            if cred.platform != p {
                 return Err(CoreError::Invalid(format!(
                     "credential is for {}, not {p}",
                     cred.platform
@@ -213,6 +216,52 @@ pub fn upsert_connected(
         }
     };
     write_tokens(secrets, id, tokens)?; // on error the transaction rolls back on drop
+    tx.commit()?;
+    get(db, id)
+}
+
+/// Add (or reactivate) an Assisted Manual account: a name to post as, with no sign-in, no
+/// credential, and nothing in the keychain.
+pub fn add_manual(db: &mut Db, platform: PlatformId, handle: &str) -> CoreResult<ConnectedAccount> {
+    if !platform.is_manual_only() {
+        return Err(CoreError::Invalid(format!(
+            "{platform} accounts are connected by signing in"
+        )));
+    }
+    let handle = handle.trim();
+    if handle.is_empty() {
+        return Err(CoreError::Invalid("account id and handle are required".into()));
+    }
+    let remote = handle.to_lowercase();
+    let now = now_rfc3339();
+    let tx = db.conn_mut().transaction()?;
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT id FROM connected_account WHERE platform = ?1 AND remote_account_id = ?2",
+            params![platform.as_str(), remote],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let id = match existing {
+        Some(raw) => {
+            tx.execute(
+                "UPDATE connected_account SET handle = ?2, status = 'active', token_ref = NULL, updated_at = ?3
+                 WHERE id = ?1",
+                params![raw, handle, now],
+            )?;
+            Uuid::parse_str(&raw).map_err(|e| CoreError::Invalid(e.to_string()))?
+        }
+        None => {
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO connected_account (id, platform, credential_id, remote_account_id, handle,
+                 scopes_granted, token_ref, status, created_at, updated_at)
+                 VALUES (?1, ?2, NULL, ?3, ?4, '', NULL, 'active', ?5, ?5)",
+                params![id.to_string(), platform.as_str(), remote, handle, now],
+            )?;
+            id
+        }
+    };
     tx.commit()?;
     get(db, id)
 }
