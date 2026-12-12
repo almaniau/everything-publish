@@ -720,6 +720,101 @@ mod tests {
         assert!(list_accounts(&st).unwrap().is_empty());
     }
 
+    fn instagram(st: &AppState) -> Uuid {
+        add_manual_account(st, PlatformId::Instagram, " @Me.Reels ".into())
+            .unwrap()
+            .id
+    }
+
+    fn ig_job(st: &AppState) -> Job {
+        let (a, v) = (instagram(st), video(st, 20_000));
+        publish_now(st, input(v, vec![a], "New reel #fanout"))
+            .unwrap()
+            .remove(0)
+    }
+
+    #[test]
+    fn instagram_is_added_by_username_with_nothing_in_the_keychain() {
+        let st = state();
+        let acct = add_manual_account(&st, PlatformId::Instagram, " @Me.Reels ".into()).unwrap();
+        assert_eq!(
+            (acct.platform, acct.handle.as_str()),
+            (PlatformId::Instagram, "Me.Reels")
+        );
+        assert_eq!(list_accounts(&st).unwrap().len(), 1);
+        let secrets = st.secrets.as_ref().unwrap();
+        assert!(secrets.get(&SecretKey::AccessToken(acct.id)).unwrap().is_none());
+        let e = add_manual_account(&st, PlatformId::Instagram, "not valid!".into()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid);
+        let e = add_manual_account(&st, PlatformId::Youtube, "mine".into()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid);
+    }
+
+    #[tokio::test]
+    async fn removing_an_instagram_account_contacts_nobody() {
+        let st = state();
+        let id = instagram(&st);
+        // Bluesky's revoke path would need network and a session; a manual account has neither.
+        disconnect_account(&st, id).await.unwrap();
+        assert!(list_accounts(&st).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_manual_post_hands_over_the_caption_the_file_and_instagram() {
+        let st = state();
+        let job = ig_job(&st);
+        let post = manual_post(&st, job.id).unwrap();
+        assert_eq!(post.caption, "New reel #fanout");
+        assert_eq!(post.open.as_str(), "https://www.instagram.com/");
+        assert_eq!(post.file, Path::new("/v/clip.mp4"));
+        assert_eq!(
+            list_jobs(&st).unwrap()[0].status,
+            JobStatus::Pending,
+            "still waiting for the user"
+        );
+    }
+
+    #[test]
+    fn only_waiting_manual_jobs_can_be_handed_over_or_marked_posted() {
+        let st = state();
+        let (a, v) = (account(&st, "did:plc:a"), video(&st, 5_000));
+        let bsky = publish_now(&st, input(v, vec![a], "hi")).unwrap().remove(0);
+        assert_eq!(manual_post(&st, bsky.id).unwrap_err().code, ErrorCode::Invalid);
+        assert_eq!(mark_posted(&st, bsky.id, None).unwrap_err().code, ErrorCode::Invalid);
+        let job = ig_job(&st);
+        mark_posted(&st, job.id, None).unwrap();
+        assert_eq!(manual_post(&st, job.id).unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(mark_posted(&st, job.id, None).unwrap_err().code, ErrorCode::Conflict);
+    }
+
+    #[test]
+    fn marking_posted_records_the_reel_link_or_the_profile() {
+        let st = state();
+        let job = ig_job(&st);
+        let e = mark_posted(&st, job.id, Some("https://evil.example/reel/A/".into())).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid);
+        let done = mark_posted(&st, job.id, Some("https://www.instagram.com/reel/A1/".into())).unwrap();
+        assert_eq!(done.status, JobStatus::Limited);
+        assert_eq!(done.error_code.as_deref(), Some("manual"));
+        assert_eq!(
+            post_url(&st, job.id).unwrap().as_str(),
+            "https://www.instagram.com/reel/A1/"
+        );
+        let other = ig_job(&st);
+        let done = mark_posted(&st, other.id, Some("  ".into())).unwrap();
+        assert_eq!(done.remote_url.as_deref(), Some("https://www.instagram.com/Me.Reels/"));
+    }
+
+    #[test]
+    fn manual_jobs_are_never_handed_to_the_runner() {
+        let st = state();
+        let ig = ig_job(&st);
+        let (a, v) = (account(&st, "did:plc:a"), video(&st, 5_000));
+        let bsky = publish_now(&st, input(v, vec![a], "hi")).unwrap().remove(0);
+        assert_eq!(resume_jobs(&st).unwrap(), vec![bsky.id]);
+        assert_eq!(runnable(&[ig, bsky.clone()]), vec![bsky.id]);
+    }
+
     #[test]
     fn publish_now_requires_youtube_details() {
         let st = state();
