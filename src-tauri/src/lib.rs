@@ -115,6 +115,14 @@ mod tests {
     }
 
     #[test]
+    fn tiktok_sign_in_commands_are_listed() {
+        for cmd in ["connect_tiktok", "sign_in_setup"] {
+            assert!(COMMANDS.contains(&cmd), "{cmd} not in COMMANDS");
+        }
+        assert!(!COMMANDS.contains(&"youtube_setup"), "replaced by sign_in_setup");
+    }
+
+    #[test]
     fn handler_registers_every_listed_command() {
         let src = include_str!("lib.rs");
         for cmd in COMMANDS {

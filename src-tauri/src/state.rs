@@ -144,6 +144,7 @@ mod tests {
         assert!(!format!("{c:?}").contains("GOCSPX"));
         let st = AppState::with_parts(Db::open_in_memory().expect("db"), Err("none".into()));
         assert!(st.google_client.is_none());
+        assert!(st.tiktok_client.is_none());
     }
 
     #[test]

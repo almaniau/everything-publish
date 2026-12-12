@@ -421,6 +421,7 @@ mod tests {
     use super::*;
     use crate::state::BuiltinClient;
     use fanout_core::accounts::{AccountTokens, NewAccount};
+    use fanout_core::adapters::tiktok::Endpoints as TiktokEndpoints;
     use fanout_core::adapters::youtube::Endpoints as YoutubeEndpoints;
     use fanout_core::db::Db;
     use fanout_core::media::probe::{MediaInfo, VideoStream};
@@ -786,8 +787,8 @@ mod tests {
     #[test]
     fn the_built_in_google_client_is_saved_once_with_its_secret_in_the_keychain() {
         let st = with_google(state());
-        let id = youtube_client(&st, None).expect("built-in client");
-        assert_eq!(youtube_client(&st, None).expect("again"), id);
+        let id = client_for(&st, PlatformId::Youtube, None).expect("built-in client");
+        assert_eq!(client_for(&st, PlatformId::Youtube, None).expect("again"), id);
         let db = st.db.lock().unwrap();
         let all = credentials::list(&db).unwrap();
         assert_eq!(all.len(), 1);
@@ -803,10 +804,10 @@ mod tests {
     fn your_own_google_client_is_used_before_the_built_in_one() {
         let st = with_google(state());
         let own = youtube_credential(&st, Some("mine"));
-        assert_eq!(youtube_client(&st, None).unwrap(), own);
+        assert_eq!(client_for(&st, PlatformId::Youtube, None).unwrap(), own);
         assert_eq!(credentials::list(&st.db.lock().unwrap()).unwrap().len(), 1);
         let chosen = Uuid::now_v7();
-        assert_eq!(youtube_client(&st, Some(chosen)).unwrap(), chosen);
+        assert_eq!(client_for(&st, PlatformId::Youtube, Some(chosen)).unwrap(), chosen);
     }
 
     #[test]
@@ -816,15 +817,135 @@ mod tests {
             Err("no secret service".into()),
         ));
         assert_eq!(
-            youtube_client(&st, None).unwrap_err().code,
+            client_for(&st, PlatformId::Youtube, None).unwrap_err().code,
             ErrorCode::KeychainUnavailable
         );
     }
 
+    fn with_tiktok(mut st: AppState) -> AppState {
+        st.tiktok_client = BuiltinClient::from_parts(Some("awbuiltinkey"), Some("tt-built-secret"));
+        st
+    }
+
     #[test]
-    fn youtube_setup_says_whether_sign_in_is_built_in() {
-        assert!(!youtube_setup(&state()).built_in);
-        assert!(youtube_setup(&with_google(state())).built_in);
+    fn sign_in_setup_says_which_sign_ins_are_built_in() {
+        let none = sign_in_setup(&state());
+        assert!(!none.youtube && !none.tiktok);
+        let google = sign_in_setup(&with_google(state()));
+        assert!(google.youtube && !google.tiktok);
+        let both = sign_in_setup(&with_tiktok(with_google(state())));
+        assert!(both.youtube && both.tiktok);
+    }
+
+    #[test]
+    fn the_built_in_tiktok_client_is_saved_once_and_kept_apart_from_google() {
+        let st = with_tiktok(with_google(state()));
+        let yt = client_for(&st, PlatformId::Youtube, None).unwrap();
+        let tt = client_for(&st, PlatformId::Tiktok, None).unwrap();
+        assert_ne!(yt, tt);
+        assert_eq!(client_for(&st, PlatformId::Tiktok, None).unwrap(), tt);
+        let db = st.db.lock().unwrap();
+        let saved = credentials::get(&db, tt).unwrap();
+        assert_eq!(
+            (saved.platform, saved.client_id.as_str()),
+            (PlatformId::Tiktok, "awbuiltinkey")
+        );
+        let secret = credentials::read_secret(&db, st.secrets.as_ref().unwrap().as_ref(), tt).unwrap();
+        assert_eq!(secret.unwrap().expose(), "tt-built-secret");
+        assert_eq!(credentials::list(&db).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn your_own_tiktok_client_is_used_before_the_built_in_one() {
+        let st = with_tiktok(state());
+        let own = credential_for(&st, PlatformId::Tiktok, Some("mine"));
+        assert_eq!(client_for(&st, PlatformId::Tiktok, None).unwrap(), own);
+    }
+
+    #[test]
+    fn only_youtube_and_tiktok_have_built_in_sign_in() {
+        let st = with_tiktok(with_google(state()));
+        assert_eq!(
+            client_for(&st, PlatformId::Bluesky, None).unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+
+    #[tokio::test]
+    async fn without_any_tiktok_client_connect_tiktok_points_to_settings_and_opens_nothing() {
+        let st = with_google(state());
+        let browser = RecordingBrowser::default();
+        let e = connect_tiktok(&st, &browser, None).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        assert!(
+            e.message.contains("TikTok") && e.message.contains("Settings"),
+            "{}",
+            e.message
+        );
+        assert!(browser.opened.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn connect_tiktok_fails_closed_without_keychain_and_before_any_browser() {
+        let st = with_tiktok(AppState::with_parts(
+            Db::open_in_memory().unwrap(),
+            Err("no secret service".into()),
+        ));
+        let browser = RecordingBrowser::default();
+        let e = connect_tiktok(&st, &browser, None).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::KeychainUnavailable);
+        assert!(browser.opened.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn connect_tiktok_signs_in_with_the_built_in_client_and_saves_the_account() {
+        let server = MockServer::start().await;
+        let mut st = with_tiktok(state());
+        st.tiktok = TiktokEndpoints::local(&server.uri());
+        st.loopback.timeout = Duration::from_secs(10);
+        Mock::given(path("/v2/oauth/token/"))
+            .and(body_string_contains("client_key=awbuiltinkey"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "act.first", "refresh_token": "rft.first", "expires_in": 86400,
+                "open_id": "o-1", "scope": "user.info.basic,video.upload", "token_type": "Bearer"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v2/user/info/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": {"user": {"open_id": "o-1", "display_name": "Ann Creates"}},
+                "error": {"code": "ok", "message": ""}
+            })))
+            .mount(&server)
+            .await;
+        let acct = connect_tiktok(&st, &CallbackBrowser::new("ttcode"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (acct.platform, acct.handle.as_str()),
+            (PlatformId::Tiktok, "Ann Creates")
+        );
+        assert!(st.connect_cancel.lock().unwrap().is_none());
+        let secrets = st.secrets.as_ref().unwrap();
+        let refresh = secrets.get(&SecretKey::RefreshToken(acct.id)).unwrap().unwrap();
+        assert_eq!(refresh.expose(), "rft.first");
+    }
+
+    #[tokio::test]
+    async fn disconnect_revokes_tiktok_tokens() {
+        let server = MockServer::start().await;
+        let mut st = state();
+        st.tiktok = TiktokEndpoints::local(&server.uri());
+        Mock::given(path("/v2/oauth/revoke/"))
+            .and(body_string_contains("token=ya29.access"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let id = account_on(&st, PlatformId::Tiktok, "o-1");
+        disconnect_account(&st, id).await.unwrap();
+        assert!(list_accounts(&st).unwrap().is_empty());
     }
 
     #[tokio::test]
