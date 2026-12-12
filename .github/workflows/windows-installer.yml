@@ -40,6 +40,8 @@ jobs:
           # Built-in Google sign-in for YouTube (optional; empty when the secrets are not set).
           FANOUT_GOOGLE_CLIENT_ID: ${{ secrets.FANOUT_GOOGLE_CLIENT_ID }}
           FANOUT_GOOGLE_CLIENT_SECRET: ${{ secrets.FANOUT_GOOGLE_CLIENT_SECRET }}
+          FANOUT_TIKTOK_CLIENT_KEY: ${{ secrets.FANOUT_TIKTOK_CLIENT_KEY }}
+          FANOUT_TIKTOK_CLIENT_SECRET: ${{ secrets.FANOUT_TIKTOK_CLIENT_SECRET }}
       - name: Installer size
         shell: bash
         run: |

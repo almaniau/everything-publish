@@ -1,9 +1,10 @@
-//! Command logic: accounts (Bluesky and YouTube connect, Instagram added by name), videos, and
+//! Command logic: accounts (Bluesky, YouTube, and TikTok connect, Instagram added by name), videos, and
 //! publish jobs.
 //! Plain functions over [`AppState`]; `commands.rs` adds the window glue and task spawning.
 
 use fanout_core::accounts::{self, ConnectedAccount};
 use fanout_core::adapters::bluesky::auth as bsky_auth;
+use fanout_core::adapters::tiktok::auth as tt_auth;
 use fanout_core::adapters::youtube::auth as yt_auth;
 use fanout_core::adapters::{instagram, registry};
 use fanout_core::catalog;
@@ -24,7 +25,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{db, secrets, ApiError, ApiResult, ErrorCode};
-use crate::state::AppState;
+use crate::state::{AppState, BuiltinClient};
 
 impl From<AuthError> for ApiError {
     fn from(e: AuthError) -> Self {
@@ -86,37 +87,51 @@ pub async fn connect_bluesky(state: &AppState, browser: &dyn Browser, handle: St
     Ok(bsky_auth::save(&mut db, secrets.as_ref(), &connected)?)
 }
 
-/// Interactive YouTube sign-in with the user's own Google OAuth client (from Settings).
-/// Fails closed without the keychain, and checks the credential before opening a browser.
-/// Whether this copy of Fanout has Google sign-in built in.
+/// Which sign-ins are built into this copy of Fanout (no developer setup needed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct YoutubeSetup {
-    pub built_in: bool,
+pub struct SignInSetup {
+    pub youtube: bool,
+    pub tiktok: bool,
 }
 
-pub fn youtube_setup(state: &AppState) -> YoutubeSetup {
-    YoutubeSetup {
-        built_in: state.google_client.is_some(),
+pub fn sign_in_setup(state: &AppState) -> SignInSetup {
+    SignInSetup {
+        youtube: state.google_client.is_some(),
+        tiktok: state.tiktok_client.is_some(),
     }
 }
 
-/// The Google client to connect with: the one asked for, else the user's own saved client,
-/// else the built-in client (saved once, its secret in the keychain like any other).
-pub fn youtube_client(state: &AppState, requested: Option<Uuid>) -> ApiResult<Uuid> {
+fn builtin_client(state: &AppState, platform: PlatformId) -> ApiResult<Option<&BuiltinClient>> {
+    match platform {
+        PlatformId::Youtube => Ok(state.google_client.as_ref()),
+        PlatformId::Tiktok => Ok(state.tiktok_client.as_ref()),
+        other => Err(ApiError::new(
+            ErrorCode::Invalid,
+            format!("{} has no built-in sign-in.", catalog::info(other).label),
+        )),
+    }
+}
+
+/// The OAuth client to connect with: the one asked for, else the user's own saved client for
+/// the platform, else the built-in client (saved once, its secret in the keychain like any
+/// other). Fails closed without the keychain.
+pub fn client_for(state: &AppState, platform: PlatformId, requested: Option<Uuid>) -> ApiResult<Uuid> {
+    let builtin = builtin_client(state, platform)?;
     if let Some(id) = requested {
         return Ok(id);
     }
     let mut db = db(state)?;
-    if let Some(own) = credentials::list(&db)?
-        .into_iter()
-        .find(|c| c.platform == PlatformId::Youtube)
-    {
+    if let Some(own) = credentials::list(&db)?.into_iter().find(|c| c.platform == platform) {
         return Ok(own.id);
     }
-    let Some(builtin) = state.google_client.as_ref() else {
+    let Some(builtin) = builtin else {
+        let (label, kind) = match platform {
+            PlatformId::Youtube => ("YouTube", "a Google client"),
+            _ => ("TikTok", "a TikTok client"),
+        };
         return Err(ApiError::new(
             ErrorCode::NotFound,
-            "YouTube sign-in is not built into this copy of Fanout. Add a Google client in Settings first.",
+            format!("{label} sign-in is not built into this copy of Fanout. Add {kind} in Settings first."),
         ));
     };
     let secrets = secrets(state)?;
@@ -124,7 +139,7 @@ pub fn youtube_client(state: &AppState, requested: Option<Uuid>) -> ApiResult<Uu
         &mut db,
         secrets.as_ref(),
         NewClientCredential {
-            platform: PlatformId::Youtube,
+            platform,
             client_id: builtin.client_id.clone(),
             client_secret: Some(builtin.client_secret.clone()),
             redirect_mode: None,
@@ -135,13 +150,15 @@ pub fn youtube_client(state: &AppState, requested: Option<Uuid>) -> ApiResult<Uu
     Ok(saved.id)
 }
 
+/// Interactive YouTube sign-in. Fails closed without the keychain, and checks the credential
+/// before opening a browser.
 pub async fn connect_youtube(
     state: &AppState,
     browser: &dyn Browser,
     credential_id: Option<Uuid>,
 ) -> ApiResult<ConnectedAccount> {
     let secrets = secrets(state)?.clone();
-    let credential_id = youtube_client(state, credential_id)?;
+    let credential_id = client_for(state, PlatformId::Youtube, credential_id)?;
     let client = yt_auth::load_client(&*db(state)?, secrets.as_ref(), credential_id)?;
     let cancel = begin_connect(state)?;
     let result = yt_auth::connect(
@@ -158,6 +175,32 @@ pub async fn connect_youtube(
     let connected = result?;
     let mut db = db(state)?;
     Ok(yt_auth::save(&mut db, secrets.as_ref(), &connected)?)
+}
+
+/// Interactive TikTok sign-in, like [`connect_youtube`].
+pub async fn connect_tiktok(
+    state: &AppState,
+    browser: &dyn Browser,
+    credential_id: Option<Uuid>,
+) -> ApiResult<ConnectedAccount> {
+    let secrets = secrets(state)?.clone();
+    let credential_id = client_for(state, PlatformId::Tiktok, credential_id)?;
+    let client = tt_auth::load_client(&*db(state)?, secrets.as_ref(), credential_id)?;
+    let cancel = begin_connect(state)?;
+    let result = tt_auth::connect(
+        &state.http,
+        &state.tiktok,
+        &client,
+        credential_id,
+        browser,
+        &state.loopback,
+        cancel.clone(),
+    )
+    .await;
+    end_connect(state, &cancel);
+    let connected = result?;
+    let mut db = db(state)?;
+    Ok(tt_auth::save(&mut db, secrets.as_ref(), &connected)?)
 }
 
 /// Add an Instagram account by username for Assisted Manual posting: no sign-in, no developer
@@ -214,6 +257,9 @@ pub async fn disconnect_account(state: &AppState, id: Uuid) -> ApiResult<()> {
     match platform {
         PlatformId::Youtube => {
             Ok(yt_auth::disconnect(&state.http, &state.youtube, &state.db, secrets.as_ref(), id).await?)
+        }
+        PlatformId::Tiktok => {
+            Ok(tt_auth::disconnect(&state.http, &state.tiktok, &state.db, secrets.as_ref(), id).await?)
         }
         _ => Ok(bsky_auth::disconnect(&state.http, &state.nonces, &state.db, secrets.as_ref(), id).await?),
     }
@@ -419,7 +465,6 @@ pub fn resume_jobs(state: &AppState) -> ApiResult<Vec<Uuid>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::BuiltinClient;
     use fanout_core::accounts::{AccountTokens, NewAccount};
     use fanout_core::adapters::tiktok::Endpoints as TiktokEndpoints;
     use fanout_core::adapters::youtube::Endpoints as YoutubeEndpoints;

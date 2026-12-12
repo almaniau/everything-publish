@@ -37,6 +37,8 @@ pub struct AppState {
     /// Google desktop OAuth client built into this copy of Fanout, if any, so YouTube connects
     /// without a developer setup. Google treats installed-app client secrets as non-confidential.
     pub google_client: Option<BuiltinClient>,
+    /// TikTok client built into this copy of Fanout, if any, so TikTok connects in one click.
+    pub tiktok_client: Option<BuiltinClient>,
 }
 
 /// An OAuth client compiled into the app (from build-time environment variables).
@@ -65,6 +67,15 @@ impl BuiltinClient {
             option_env!("FANOUT_GOOGLE_CLIENT_SECRET"),
         )
     }
+
+    /// The TikTok client set at build time by `FANOUT_TIKTOK_CLIENT_KEY` and
+    /// `FANOUT_TIKTOK_CLIENT_SECRET` (GitHub Actions secrets for the installer build).
+    pub fn tiktok_from_build() -> Option<Self> {
+        Self::from_parts(
+            option_env!("FANOUT_TIKTOK_CLIENT_KEY"),
+            option_env!("FANOUT_TIKTOK_CLIENT_SECRET"),
+        )
+    }
 }
 
 /// The folder Tauri installs `externalBin` sidecars into: the executable's own folder.
@@ -88,6 +99,7 @@ impl AppState {
         let mut state = Self::with_parts(db, secrets);
         state.bundled_dir = std::env::current_exe().ok().as_deref().and_then(bundled_dir_for);
         state.google_client = BuiltinClient::google_from_build();
+        state.tiktok_client = BuiltinClient::tiktok_from_build();
         Ok(state)
     }
 
@@ -108,6 +120,7 @@ impl AppState {
             path_env: std::env::var_os("PATH"),
             bundled_dir: None,
             google_client: None,
+            tiktok_client: None,
         }
     }
 }

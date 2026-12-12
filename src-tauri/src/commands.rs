@@ -113,8 +113,17 @@ pub async fn connect_youtube<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn youtube_setup(state: State<'_, AppState>) -> publishing::YoutubeSetup {
-    publishing::youtube_setup(&state)
+pub async fn connect_tiktok<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    credential_id: Option<Uuid>,
+) -> ApiResult<ConnectedAccount> {
+    publishing::connect_tiktok(&state, &SystemBrowser(app), credential_id).await
+}
+
+#[tauri::command]
+pub fn sign_in_setup(state: State<'_, AppState>) -> publishing::SignInSetup {
+    publishing::sign_in_setup(&state)
 }
 
 #[tauri::command]
