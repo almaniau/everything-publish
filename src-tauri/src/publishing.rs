@@ -23,7 +23,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{db, secrets, ApiError, ApiResult, ErrorCode};
-use crate::state::AppState;
+use crate::state::{AppState, BuiltinClient};
 
 impl From<AuthError> for ApiError {
     fn from(e: AuthError) -> Self {
@@ -728,11 +728,64 @@ mod tests {
         );
     }
 
+    fn with_google(mut st: AppState) -> AppState {
+        st.google_client = BuiltinClient::from_parts(Some("builtin.apps.googleusercontent.com"), Some("GOCSPX-built"));
+        st
+    }
+
+    #[test]
+    fn the_built_in_google_client_is_saved_once_with_its_secret_in_the_keychain() {
+        let st = with_google(state());
+        let id = youtube_client(&st, None).expect("built-in client");
+        assert_eq!(youtube_client(&st, None).expect("again"), id);
+        let db = st.db.lock().unwrap();
+        let all = credentials::list(&db).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].platform, PlatformId::Youtube);
+        assert_eq!(all[0].client_id, "builtin.apps.googleusercontent.com");
+        let secret = credentials::read_secret(&db, st.secrets.as_ref().unwrap().as_ref(), id)
+            .unwrap()
+            .expect("secret in the keychain");
+        assert_eq!(secret.expose(), "GOCSPX-built");
+    }
+
+    #[test]
+    fn your_own_google_client_is_used_before_the_built_in_one() {
+        let st = with_google(state());
+        let own = youtube_credential(&st, Some("mine"));
+        assert_eq!(youtube_client(&st, None).unwrap(), own);
+        assert_eq!(credentials::list(&st.db.lock().unwrap()).unwrap().len(), 1);
+        let chosen = Uuid::now_v7();
+        assert_eq!(youtube_client(&st, Some(chosen)).unwrap(), chosen);
+    }
+
+    #[test]
+    fn the_built_in_client_fails_closed_without_the_keychain() {
+        let st = with_google(AppState::with_parts(Db::open_in_memory().unwrap(), Err("no secret service".into())));
+        assert_eq!(youtube_client(&st, None).unwrap_err().code, ErrorCode::KeychainUnavailable);
+    }
+
+    #[test]
+    fn youtube_setup_says_whether_sign_in_is_built_in() {
+        assert!(!youtube_setup(&state()).built_in);
+        assert!(youtube_setup(&with_google(state())).built_in);
+    }
+
+    #[tokio::test]
+    async fn without_any_google_client_connect_youtube_points_to_settings_and_opens_nothing() {
+        let st = state();
+        let browser = RecordingBrowser::default();
+        let e = connect_youtube(&st, &browser, None).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        assert!(e.message.contains("Settings"), "{}", e.message);
+        assert!(browser.opened.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn connect_youtube_fails_closed_without_keychain_and_before_any_browser() {
         let st = AppState::with_parts(Db::open_in_memory().unwrap(), Err("no secret service".into()));
         let browser = RecordingBrowser::default();
-        let e = connect_youtube(&st, &browser, Uuid::now_v7()).await.unwrap_err();
+        let e = connect_youtube(&st, &browser, Some(Uuid::now_v7())).await.unwrap_err();
         assert_eq!(e.code, ErrorCode::KeychainUnavailable);
         assert!(browser.opened.lock().unwrap().is_empty());
     }
@@ -741,7 +794,7 @@ mod tests {
     async fn connect_youtube_needs_saved_google_credentials() {
         let st = state();
         let browser = RecordingBrowser::default();
-        let e = connect_youtube(&st, &browser, Uuid::now_v7()).await.unwrap_err();
+        let e = connect_youtube(&st, &browser, Some(Uuid::now_v7())).await.unwrap_err();
         assert_eq!(e.code, ErrorCode::NotFound);
         assert!(browser.opened.lock().unwrap().is_empty());
     }
@@ -767,7 +820,7 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let acct = connect_youtube(&st, &CallbackBrowser::new("gcode"), cred)
+        let acct = connect_youtube(&st, &CallbackBrowser::new("gcode"), Some(cred))
             .await
             .unwrap();
         assert_eq!(acct.platform, PlatformId::Youtube);

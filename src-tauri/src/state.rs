@@ -97,6 +97,20 @@ mod tests {
     }
 
     #[test]
+    fn a_built_in_client_needs_both_parts_and_never_prints_its_secret() {
+        assert!(BuiltinClient::from_parts(None, Some("GOCSPX-x")).is_none());
+        assert!(BuiltinClient::from_parts(Some("id"), None).is_none());
+        assert!(BuiltinClient::from_parts(Some("  "), Some("GOCSPX-x")).is_none());
+        assert!(BuiltinClient::from_parts(Some("id"), Some(" ")).is_none());
+        let c = BuiltinClient::from_parts(Some(" id.apps "), Some(" GOCSPX-x ")).expect("both parts");
+        assert_eq!(c.client_id, "id.apps");
+        assert_eq!(c.client_secret.expose(), "GOCSPX-x");
+        assert!(!format!("{c:?}").contains("GOCSPX"));
+        let st = AppState::with_parts(Db::open_in_memory().expect("db"), Err("none".into()));
+        assert!(st.google_client.is_none());
+    }
+
+    #[test]
     fn bundled_dir_is_the_executable_folder() {
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = dir.path().join("Fanout.exe");
