@@ -14,6 +14,7 @@ const api = {
   listAccounts: vi.fn(),
   connectBluesky: vi.fn(),
   connectYoutube: vi.fn(),
+  youtubeSetup: vi.fn(),
   addManualAccount: vi.fn(),
   platformCatalog: vi.fn(),
   listCredentials: vi.fn(),
@@ -33,6 +34,7 @@ beforeEach(() => {
   api.disconnectAccount.mockResolvedValue(undefined);
   api.platformCatalog.mockResolvedValue(catalog);
   api.listCredentials.mockResolvedValue([ytCredential]);
+  api.youtubeSetup.mockResolvedValue({ built_in: false });
 });
 
 describe('AccountsPage', () => {
@@ -126,6 +128,21 @@ describe('AccountsPage', () => {
     expect(row).toHaveTextContent('YouTube');
     expect(row).toHaveTextContent('My Channel');
     expect(row).not.toHaveTextContent('@@mine');
+  });
+
+  it('connects YouTube in one click when Google sign-in is built in', async () => {
+    api.listCredentials.mockResolvedValue([]);
+    api.youtubeSetup.mockResolvedValue({ built_in: true });
+    api.connectYoutube.mockResolvedValue(youtubeAccount);
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    const card = (await screen.findByRole('heading', { name: 'YouTube' })).closest('article') as HTMLElement;
+    expect(within(card).getByText(/sign in with the google account that has your youtube channel/i)).toBeInTheDocument();
+    expect(within(card).getByText(/advanced/i)).toHaveTextContent(/go to fanout/i);
+    expect(within(card).queryByText(/oauth client/i)).not.toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: /connect youtube/i }));
+    expect(api.connectYoutube).toHaveBeenCalledWith(null);
+    expect(await screen.findByText('@mine')).toBeInTheDocument();
   });
 
   it('sends YouTube setup to Settings when no Google client is saved', async () => {

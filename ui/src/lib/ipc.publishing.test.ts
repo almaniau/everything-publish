@@ -43,6 +43,17 @@ describe('publishing ipc', () => {
     expect(invoke).toHaveBeenCalledWith('connect_youtube', { credentialId: ytCredential.id });
   });
 
+  it('connects YouTube with the built-in sign-in and reports whether it exists', async () => {
+    invoke.mockResolvedValue(youtubeAccount);
+    await expect(api.connectYoutube(null)).resolves.toEqual(youtubeAccount);
+    expect(invoke).toHaveBeenLastCalledWith('connect_youtube', { credentialId: null });
+    invoke.mockResolvedValue({ built_in: true });
+    await expect(api.youtubeSetup()).resolves.toEqual({ built_in: true });
+    expect(invoke).toHaveBeenLastCalledWith('youtube_setup', undefined);
+    invoke.mockResolvedValue({ built_in: true, client_id: 'x' });
+    await expect(api.youtubeSetup()).rejects.toThrow();
+  });
+
   it('adds Instagram by username and hands over manual posts', async () => {
     invoke.mockResolvedValue(instagramAccount);
     await expect(api.addManualAccount('instagram', 'me.reels')).resolves.toEqual(instagramAccount);
