@@ -25,6 +25,9 @@
     "allow-publish-now",
     "allow-list-jobs",
     "allow-retry-job",
-    "allow-open-post"
+    "allow-open-post",
+    "allow-add-manual-account",
+    "allow-start-manual-post",
+    "allow-mark-posted"
   ]
 }

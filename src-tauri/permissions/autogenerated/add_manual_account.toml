@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-manual-account"
+description = "Enables the add_manual_account command without any pre-configured scope."
+commands.allow = ["add_manual_account"]
+
+[[permission]]
+identifier = "deny-add-manual-account"
+description = "Denies the add_manual_account command without any pre-configured scope."
+commands.deny = ["add_manual_account"]

@@ -72,6 +72,9 @@ pub fn run() {
             commands::list_jobs,
             commands::retry_job,
             commands::open_post,
+            commands::add_manual_account,
+            commands::start_manual_post,
+            commands::mark_posted,
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

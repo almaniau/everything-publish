@@ -4,8 +4,8 @@
 
 use fanout_core::accounts::{self, ConnectedAccount};
 use fanout_core::adapters::bluesky::auth as bsky_auth;
-use fanout_core::adapters::registry;
 use fanout_core::adapters::youtube::auth as yt_auth;
+use fanout_core::adapters::{instagram, registry};
 use fanout_core::catalog;
 use fanout_core::jobs::{self, Job, JobStatus, Privacy, ResolvedMetadata};
 use fanout_core::media::locate::{locate, Search, Tool};
@@ -17,7 +17,8 @@ use fanout_core::platform::PlatformId;
 use fanout_core::runner::RunnerCtx;
 use fanout_core::settings;
 use fanout_core::videos::{self, Video};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use url::Url;
 use uuid::Uuid;
 
@@ -110,6 +111,22 @@ pub async fn connect_youtube(
     Ok(yt_auth::save(&mut db, secrets.as_ref(), &connected)?)
 }
 
+/// Add an Instagram account by username for Assisted Manual posting: no sign-in, no developer
+/// app, and nothing stored in the keychain.
+pub fn add_manual_account(state: &AppState, platform: PlatformId, handle: String) -> ApiResult<ConnectedAccount> {
+    if platform != PlatformId::Instagram {
+        return Err(ApiError::new(
+            ErrorCode::Invalid,
+            format!(
+                "{} accounts are connected by signing in.",
+                catalog::info(platform).label
+            ),
+        ));
+    }
+    let name = instagram::username(&handle)?;
+    Ok(accounts::add_manual(&mut *db(state)?, platform, &name)?)
+}
+
 /// Register a new sign-in attempt, cancelling any older one.
 fn begin_connect(state: &AppState) -> ApiResult<CancellationToken> {
     let cancel = CancellationToken::new();
@@ -142,6 +159,9 @@ pub fn cancel_connect(state: &AppState) {
 pub async fn disconnect_account(state: &AppState, id: Uuid) -> ApiResult<()> {
     let secrets = secrets(state)?.clone();
     let platform = accounts::get(&*db(state)?, id)?.platform;
+    if registry::is_manual(platform) {
+        return Ok(accounts::disconnect(&mut *db(state)?, secrets.as_ref(), id)?);
+    }
     match platform {
         PlatformId::Youtube => {
             Ok(yt_auth::disconnect(&state.http, &state.youtube, &state.db, secrets.as_ref(), id).await?)
@@ -260,6 +280,67 @@ pub fn post_url(state: &AppState, id: Uuid) -> ApiResult<Url> {
         })
 }
 
+/// What the user needs to post an Assisted Manual job: the caption to paste, the page to open,
+/// and the video file to show in Explorer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualPost {
+    pub caption: String,
+    pub open: Url,
+    pub file: PathBuf,
+}
+
+/// The part of [`ManualPost`] the UI receives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManualPostView {
+    pub caption: String,
+}
+
+/// A manual job, refusing automatic platforms and jobs that are no longer waiting.
+fn waiting_manual_job(db: &fanout_core::db::Db, id: Uuid) -> ApiResult<Job> {
+    let job = jobs::get(db, id)?;
+    if !job.platform.parse().is_ok_and(registry::is_manual) {
+        return Err(ApiError::new(ErrorCode::Invalid, "Fanout posts this one for you."));
+    }
+    if job.status != JobStatus::Pending {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "This post is not waiting for you to post it.",
+        ));
+    }
+    Ok(job)
+}
+
+pub fn manual_post(state: &AppState, id: Uuid) -> ApiResult<ManualPost> {
+    let db = db(state)?;
+    let job = waiting_manual_job(&db, id)?;
+    let video = videos::get(&db, job.video_id)?;
+    let open = Url::parse("https://www.instagram.com/").map_err(|_| ApiError::internal())?;
+    Ok(ManualPost {
+        caption: job.metadata.text,
+        open,
+        file: PathBuf::from(video.source_path),
+    })
+}
+
+/// The user posted a manual job. `url` is the reel link they pasted, if any; otherwise their
+/// profile is recorded.
+pub fn mark_posted(state: &AppState, id: Uuid, url: Option<String>) -> ApiResult<Job> {
+    let db = db(state)?;
+    let job = waiting_manual_job(&db, id)?;
+    let handle = accounts::get(&db, job.account_id)?.handle;
+    let link = instagram::posted_url(&handle, url.as_deref())?;
+    jobs::mark_posted(&db, id, &link)?;
+    Ok(jobs::get(&db, id)?)
+}
+
+/// Jobs the runner should take: everything but Assisted Manual jobs.
+pub fn runnable(jobs: &[Job]) -> Vec<Uuid> {
+    jobs.iter()
+        .filter(|j| !j.platform.parse().is_ok_and(registry::is_manual))
+        .map(|j| j.id)
+        .collect()
+}
+
 pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {
     Ok(RunnerCtx {
         db: state.db.clone(),
@@ -276,11 +357,11 @@ pub fn runner_ctx(state: &AppState) -> ApiResult<RunnerCtx> {
 pub fn resume_jobs(state: &AppState) -> ApiResult<Vec<Uuid>> {
     let db = db(state)?;
     jobs::recover_interrupted(&db)?;
-    let mut ids: Vec<Uuid> = jobs::list(&db)?
+    let pending: Vec<Job> = jobs::list(&db)?
         .into_iter()
         .filter(|j| j.status == JobStatus::Pending)
-        .map(|j| j.id)
         .collect();
+    let mut ids = runnable(&pending);
     ids.reverse();
     Ok(ids)
 }

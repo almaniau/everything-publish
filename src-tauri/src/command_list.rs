@@ -21,4 +21,7 @@ pub const COMMANDS: &[&str] = &[
     "list_jobs",
     "retry_job",
     "open_post",
+    "add_manual_account",
+    "start_manual_post",
+    "mark_posted",
 ];

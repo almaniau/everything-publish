@@ -2,13 +2,14 @@
 //! this file adds only window glue (system browser, file dialog) and background task spawning.
 
 use crate::api::{self, ApiError, ApiResult, CredentialInput, ErrorCode, KeychainStatus};
-use crate::publishing::{self, PublishInput};
+use crate::publishing::{self, ManualPostView, PublishInput};
 use crate::state::AppState;
 use fanout_core::accounts::ConnectedAccount;
 use fanout_core::catalog::PlatformInfo;
 use fanout_core::credentials::ClientCredential;
 use fanout_core::jobs::Job;
 use fanout_core::oauth::browser::Browser;
+use fanout_core::platform::PlatformId;
 use fanout_core::runner::{self, RunnerCtx};
 use fanout_core::settings::AppSettings;
 use fanout_core::videos::Video;
@@ -154,7 +155,7 @@ pub fn list_videos(state: State<'_, AppState>) -> ApiResult<Vec<Video>> {
 pub fn publish_now(state: State<'_, AppState>, input: PublishInput) -> ApiResult<Vec<Job>> {
     let ctx = publishing::runner_ctx(&state)?;
     let jobs = publishing::publish_now(&state, input)?;
-    spawn_jobs(ctx, jobs.iter().map(|j| j.id).collect());
+    spawn_jobs(ctx, publishing::runnable(&jobs));
     Ok(jobs)
 }
 
@@ -178,4 +179,35 @@ pub fn open_post<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, id: 
     SystemBrowser(app)
         .open(&url)
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not open your web browser."))
+}
+
+#[tauri::command]
+pub fn add_manual_account(
+    state: State<'_, AppState>,
+    platform: PlatformId,
+    handle: String,
+) -> ApiResult<ConnectedAccount> {
+    publishing::add_manual_account(&state, platform, handle)
+}
+
+/// Copy-and-post handover: opens Instagram in the browser and shows the video in Explorer.
+#[tauri::command]
+pub fn start_manual_post<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    id: Uuid,
+) -> ApiResult<ManualPostView> {
+    let post = publishing::manual_post(&state, id)?;
+    SystemBrowser(app.clone())
+        .open(&post.open)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not open your web browser."))?;
+    if app.opener().reveal_item_in_dir(&post.file).is_err() {
+        tracing::warn!("could not show the video file in the file manager");
+    }
+    Ok(ManualPostView { caption: post.caption })
+}
+
+#[tauri::command]
+pub fn mark_posted(state: State<'_, AppState>, id: Uuid, url: Option<String>) -> ApiResult<Job> {
+    publishing::mark_posted(&state, id, url)
 }
