@@ -467,4 +467,83 @@ mod tests {
         assert!(matches!(r, Err(AuthError::Invalid(_))), "{r:?}");
         assert!(browser.opened.lock().unwrap().is_empty());
     }
+
+    fn tiktok(base: &str) -> Provider {
+        Provider {
+            dialect: Dialect::Tiktok,
+            ..provider(base)
+        }
+    }
+
+    #[test]
+    fn tiktok_authorization_url_uses_client_key_comma_scopes_and_hex_pkce() {
+        let pending = authorization_request(
+            &tiktok("https://auth.example"),
+            &client(),
+            "http://127.0.0.1:5555/callback",
+        );
+        let q = query(&pending.url);
+        assert_eq!(q["client_key"], "client-123.apps");
+        assert!(!q.contains_key("client_id"));
+        assert_eq!(q["scope"], "scope.a,scope.b");
+        assert_eq!(
+            q["code_challenge"],
+            crate::oauth::pkce::s256_challenge_hex(pending.pkce.verifier().expose())
+        );
+        assert_eq!(q["code_challenge"].len(), 64);
+        assert_eq!(q["code_challenge_method"], "S256");
+    }
+
+    #[tokio::test]
+    async fn tiktok_token_requests_send_the_client_key_and_errors_in_a_200_body_count() {
+        let server = MockServer::start().await;
+        let p = tiktok(&server.uri());
+        Mock::given(path("/token"))
+            .and(body_string_contains("client_key=client-123.apps"))
+            .and(body_string_contains("client_secret=shh-client-secret"))
+            .and(body_string_contains("code_verifier="))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "act.1", "refresh_token": "rft.1", "expires_in": 86400,
+                "open_id": "o-1", "scope": "user.info.basic,video.upload", "token_type": "Bearer"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let pending = authorization_request(&p, &client(), "http://127.0.0.1:5555/callback");
+        let t = exchange_code(&http_client(), &p, &client(), &pending, &SecretString::new("c"))
+            .await
+            .unwrap();
+        assert_eq!(t.access.expose(), "act.1");
+        assert_eq!(t.refresh.unwrap().expose(), "rft.1");
+        assert_eq!(t.scope, "user.info.basic,video.upload");
+        let sent = String::from_utf8(server.received_requests().await.unwrap()[0].body.clone()).unwrap();
+        assert!(!sent.contains("client_id="), "{sent}");
+
+        server.reset().await;
+        Mock::given(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "error": "invalid_grant", "error_description": "Refresh token is invalid or expired."
+            })))
+            .mount(&server)
+            .await;
+        let e = refresh(&http_client(), &p, &client(), &SecretString::new("old")).await.unwrap_err();
+        assert!(matches!(e, AuthError::InvalidGrant), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn tiktok_revocation_sends_the_client_key_and_secret() {
+        let server = MockServer::start().await;
+        let p = tiktok(&server.uri());
+        Mock::given(path("/revoke"))
+            .and(body_string_contains("client_key=client-123.apps"))
+            .and(body_string_contains("client_secret=shh-client-secret"))
+            .and(body_string_contains("token=act.1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        revoke_with_client(&http_client(), &p, &client(), &SecretString::new("act.1"))
+            .await
+            .unwrap();
+    }
 }

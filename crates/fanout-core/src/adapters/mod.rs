@@ -3,6 +3,7 @@
 pub mod bluesky;
 pub mod instagram;
 pub mod registry;
+pub mod tiktok;
 pub mod youtube;
 
 /// Normalized publish failure (PLAN.md section 5.3). Decides retry behavior.
