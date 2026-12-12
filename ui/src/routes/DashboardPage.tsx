@@ -24,10 +24,12 @@ const PHASE_LABEL: Record<NonNullable<Job['phase']>, string> = {
 const isManual = (j: Job) => MANUAL.includes(j.platform);
 const waitingForYou = (j: Job) => isManual(j) && j.status === 'pending';
 const postedByYou = (j: Job) => j.status === 'limited' && j.error_code === 'manual';
+const tiktokDraft = (j: Job) => j.status === 'limited' && j.error_code === 'draft_inbox';
 
 function statusText(j: Job): string {
   if (waitingForYou(j)) return 'Ready for you to post';
   if (postedByYou(j)) return 'Posted by you';
+  if (tiktokDraft(j)) return 'Draft in your TikTok app';
   return STATUS_LABEL[j.status];
 }
 
@@ -80,6 +82,23 @@ export function DashboardPage({ pollMs = 2000 }: { pollMs?: number }) {
       }
       setHandover({ id: j.id, caption, copied });
       await api.startManualPost(j.id);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  // TikTok drafts arrive without a caption: copy it so it can be pasted in the TikTok app.
+  const copyCaption = async (j: Job) => {
+    setError(null);
+    try {
+      const { caption } = await api.manualCaption(j.id);
+      let copied = true;
+      try {
+        await navigator.clipboard.writeText(caption);
+      } catch {
+        copied = false;
+      }
+      setHandover({ id: j.id, caption, copied });
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -150,7 +169,23 @@ export function DashboardPage({ pollMs = 2000 }: { pollMs?: number }) {
                         Retry
                       </button>
                     )}
-                    {j.remote_url && (
+                    {tiktokDraft(j) && (
+                      <div className="stack">
+                        <button type="button" onClick={() => void copyCaption(j)}>
+                          Copy caption
+                        </button>
+                        {handover?.id === j.id &&
+                          (handover.copied ? (
+                            <p className="hint">Caption copied. Paste it in TikTok on your phone.</p>
+                          ) : (
+                            <label className="hint">
+                              Caption to copy
+                              <textarea readOnly value={handover.caption} rows={3} />
+                            </label>
+                          ))}
+                      </div>
+                    )}
+                    {j.remote_url && !tiktokDraft(j) && (
                       <button type="button" onClick={() => void act(() => api.openPost(j.id))}>
                         Open post
                       </button>

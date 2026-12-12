@@ -208,8 +208,9 @@ pub fn add_manual_account(
 /// the clipboard refuses writes once another window has focus.
 #[tauri::command]
 pub fn manual_caption(state: State<'_, AppState>, id: Uuid) -> ApiResult<ManualPostView> {
-    let post = publishing::manual_post(&state, id)?;
-    Ok(ManualPostView { caption: post.caption })
+    Ok(ManualPostView {
+        caption: publishing::caption(&state, id)?,
+    })
 }
 
 /// Hand a manual post over: open Instagram in the browser and show the video in Explorer.

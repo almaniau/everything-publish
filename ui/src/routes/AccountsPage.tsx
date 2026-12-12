@@ -9,7 +9,7 @@ import {
   type ConnectedAccount,
   type KeychainStatus,
   type PlatformInfo,
-  type YoutubeSetup,
+  type SignInSetup,
 } from '../lib/ipc';
 import { formatHandle } from '../lib/text';
 
@@ -18,7 +18,7 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
   const [catalog, setCatalog] = useState<PlatformInfo[]>([]);
   const [credentials, setCredentials] = useState<ClientCredential[]>([]);
   const [keychain, setKeychain] = useState<KeychainStatus | null>(null);
-  const [youtube, setYoutube] = useState<YoutubeSetup>({ built_in: false });
+  const [builtIn, setBuiltIn] = useState<SignInSetup>({ youtube: false, tiktok: false });
   const [handle, setHandle] = useState('');
   const [igName, setIgName] = useState('');
   const [adding, setAdding] = useState(false);
@@ -33,12 +33,12 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
       api.listAccounts(),
       api.platformCatalog(),
       api.listCredentials(),
-      api.youtubeSetup(),
+      api.signInSetup(),
     ])
-      .then(([k, list, cat, creds, yt]) => {
+      .then(([k, list, cat, creds, setup]) => {
         if (cancelled) return;
         setKeychain(k);
-        setYoutube(yt);
+        setBuiltIn(setup);
         setAccounts(list);
         setCatalog(cat);
         setCredentials(creds);
@@ -104,6 +104,7 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
   const keychainOk = keychain?.available === true;
   const canConnectBluesky = keychainOk && handle.trim() !== '' && !connecting;
   const youtubeClient = credentials.find((c) => c.platform === 'youtube' && c.has_secret);
+  const tiktokClient = credentials.find((c) => c.platform === 'tiktok' && c.has_secret);
 
   const body = (p: PlatformInfo) => {
     if (p.id === 'bluesky')
@@ -125,7 +126,7 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
           </button>
         </form>
       );
-    if (p.id === 'youtube' && !youtubeClient && youtube.built_in)
+    if (p.id === 'youtube' && !youtubeClient && builtIn.youtube)
       return (
         <>
           <p className="hint">
@@ -153,6 +154,29 @@ export function AccountsPage({ onOpenSettings }: { onOpenSettings: () => void })
       ) : (
         <p className="hint">
           Add your Google OAuth client (client ID and secret) in Settings first. The setup guide walks you through it.{' '}
+          <button type="button" onClick={onOpenSettings}>
+            Open Settings
+          </button>
+        </p>
+      );
+    if (p.id === 'tiktok')
+      return tiktokClient || builtIn.tiktok ? (
+        <>
+          <p className="hint">
+            Click Connect TikTok and sign in to your TikTok account. Fanout sends your videos to your TikTok app as
+            drafts: open TikTok on your phone, paste the caption, and post each one.
+          </p>
+          <button
+            type="button"
+            disabled={!keychainOk || connecting}
+            onClick={() => void run(() => api.connectTiktok(tiktokClient?.id ?? null))}
+          >
+            Connect TikTok
+          </button>
+        </>
+      ) : (
+        <p className="hint">
+          Add your TikTok client (client key and secret) in Settings first. The setup guide walks you through it.{' '}
           <button type="button" onClick={onOpenSettings}>
             Open Settings
           </button>

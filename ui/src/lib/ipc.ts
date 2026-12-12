@@ -88,8 +88,9 @@ export type PlatformInfo = z.infer<typeof PlatformInfoSchema>;
 export const KeychainStatusSchema = z.strictObject({ available: z.boolean(), message: z.string().nullable() });
 export type KeychainStatus = z.infer<typeof KeychainStatusSchema>;
 
-export const YoutubeSetupSchema = z.strictObject({ built_in: z.boolean() });
-export type YoutubeSetup = z.infer<typeof YoutubeSetupSchema>;
+/** Which sign-ins are built into this copy of Fanout (no developer setup needed). */
+export const SignInSetupSchema = z.strictObject({ youtube: z.boolean(), tiktok: z.boolean() });
+export type SignInSetup = z.infer<typeof SignInSetupSchema>;
 
 export const ConnectedAccountSchema = z.strictObject({
   id: z.uuid(),
@@ -166,7 +167,7 @@ export const PRIVACY_OPTIONS = ['public', 'unlisted', 'private'] as const;
 export type Privacy = (typeof PRIVACY_OPTIONS)[number];
 
 /** Platforms Fanout can publish to today (mirrors `adapters::registry::can_publish`). */
-export const PUBLISHABLE: readonly PlatformId[] = ['bluesky', 'youtube', 'instagram'];
+export const PUBLISHABLE: readonly PlatformId[] = ['bluesky', 'youtube', 'tiktok', 'instagram'];
 
 /** Platforms the user posts to themselves (mirrors `adapters::registry::is_manual`). */
 export const MANUAL: readonly PlatformId[] = ['instagram', 'x'];
@@ -226,7 +227,9 @@ export const api = {
   connectBluesky: (handle: string) => call('connect_bluesky', ConnectedAccountSchema, { handle }),
   /** `null` uses your own saved Google client, else the sign-in built into this copy of Fanout. */
   connectYoutube: (credentialId: string | null) => call('connect_youtube', ConnectedAccountSchema, { credentialId }),
-  youtubeSetup: () => call('youtube_setup', YoutubeSetupSchema),
+  /** `null` uses your own saved TikTok client, else the sign-in built into this copy of Fanout. */
+  connectTiktok: (credentialId: string | null) => call('connect_tiktok', ConnectedAccountSchema, { credentialId }),
+  signInSetup: () => call('sign_in_setup', SignInSetupSchema),
   /** Instagram is added by username: no sign-in, nothing in the keychain. */
   addManualAccount: (platform: PlatformId, handle: string) =>
     call('add_manual_account', ConnectedAccountSchema, { platform, handle }),

@@ -34,6 +34,9 @@ export function shortsNote(v: Pick<Video, 'width' | 'height' | 'duration_ms'>): 
 export const INSTAGRAM_MAX_CAPTION = 2200;
 export const INSTAGRAM_MAX_HASHTAGS = 30;
 
+/** TikTok caption limit (UTF-16 units, like the core). */
+export const TIKTOK_MAX_CAPTION = 2200;
+
 /** Words that start with # and have at least one more character. */
 export function hashtagCount(text: string): number {
   return text.split(/\s+/).filter((w) => w.startsWith('#') && Array.from(w).length > 1).length;
@@ -43,5 +46,6 @@ export function hashtagCount(text: string): number {
 export const PLATFORM_SHORT: Partial<Record<PlatformId, string>> = {
   bluesky: 'Bluesky',
   youtube: 'YouTube',
+  tiktok: 'TikTok',
   instagram: 'Instagram',
 };

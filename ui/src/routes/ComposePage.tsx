@@ -6,6 +6,7 @@ import {
   INSTAGRAM_MAX_CAPTION,
   INSTAGRAM_MAX_HASHTAGS,
   PLATFORM_SHORT,
+  TIKTOK_MAX_CAPTION,
   YOUTUBE_MAX_TITLE,
   formatHandle,
   graphemeCount,
@@ -74,6 +75,7 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
   const toBluesky = targets.some((a) => a.platform === 'bluesky');
   const toYoutube = targets.some((a) => a.platform === 'youtube');
   const toInstagram = targets.some((a) => a.platform === 'instagram');
+  const toTiktok = targets.some((a) => a.platform === 'tiktok');
   const hasBluesky = (accounts ?? []).some((a) => a.platform === 'bluesky');
 
   const count = graphemeCount(text);
@@ -86,14 +88,16 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
   const captionOver = captionCount > INSTAGRAM_MAX_CAPTION;
   const tagsOver = tagCount > INSTAGRAM_MAX_HASHTAGS;
   const instagramReady = !toInstagram || (!captionOver && !tagsOver);
+  const tiktokCount = text.length; // UTF-16 units, as TikTok and the core count them
+  const tiktokOver = tiktokCount > TIKTOK_MAX_CAPTION;
   const canPublish =
-    videoId !== '' && selected.length > 0 && !(toBluesky && over) && youtubeReady && instagramReady && !busy;
+    videoId !== '' && selected.length > 0 && !(toBluesky && over) && youtubeReady && instagramReady && !(toTiktok && tiktokOver) && !busy;
   const current = videos.find((v) => v.id === videoId);
   const shorts = current ? shortsNote(current) : null;
   const textLabel =
     toBluesky || targets.length === 0
       ? 'Post text (also the caption or description on other platforms)'
-      : [toInstagram && 'Caption', toYoutube && (toInstagram ? 'description' : 'Description')]
+      : [toInstagram || toTiktok ? 'Caption' : null, toYoutube && (toInstagram || toTiktok ? 'description' : 'Description')]
           .filter(Boolean)
           .join(' and ');
 
@@ -228,6 +232,18 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
               No, it&apos;s not made for kids
             </label>
           </fieldset>
+        </section>
+      )}
+      {toTiktok && (
+        <section aria-labelledby="tiktok-heading">
+          <h2 id="tiktok-heading">TikTok</h2>
+          <p className="hint">
+            TikTok gets the video as a draft in your TikTok app. Open TikTok on your phone, paste the caption (Fanout
+            copies it from the Dashboard), and post.
+          </p>
+          <p className={tiktokOver ? 'counter over' : 'counter'}>
+            {tiktokCount} / {TIKTOK_MAX_CAPTION}
+          </p>
         </section>
       )}
       {toInstagram && (

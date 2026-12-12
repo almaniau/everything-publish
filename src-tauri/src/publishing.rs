@@ -405,6 +405,17 @@ fn waiting_manual_job(db: &fanout_core::db::Db, id: Uuid) -> ApiResult<Job> {
     Ok(job)
 }
 
+/// The caption to paste by hand: for a manual post waiting for the user, or for a TikTok
+/// draft (TikTok's inbox upload carries no caption).
+pub fn caption(state: &AppState, id: Uuid) -> ApiResult<String> {
+    let db = db(state)?;
+    let job = jobs::get(&db, id)?;
+    if job.platform.parse() == Ok(PlatformId::Tiktok) {
+        return Ok(job.metadata.text);
+    }
+    Ok(waiting_manual_job(&db, id)?.metadata.text)
+}
+
 pub fn manual_post(state: &AppState, id: Uuid) -> ApiResult<ManualPost> {
     let db = db(state)?;
     let job = waiting_manual_job(&db, id)?;
