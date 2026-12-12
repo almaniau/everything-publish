@@ -1,7 +1,8 @@
 # Progress and handoff
 
-Last updated: 2026-12-12, one-click YouTube connect (branch `phase-4-simple-youtube` on top of
-`phase-4-instagram` on top of `phase-4-meta` on top of `phase-3-youtube`; none merged).
+Last updated: 2026-12-12, Phase 5 TikTok (branch `phase-5-tiktok` on top of
+`phase-4-simple-youtube` on top of `phase-4-instagram` on top of `phase-4-meta` on top of
+`phase-3-youtube`; none merged).
 Everything needed to continue is in this file, `docs/PLAN.md` (section 9 "Roadmap rework" is the
 current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 
@@ -37,6 +38,14 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
   This relaxes the original "bring your own credentials" rule for YouTube only; Google treats
   installed-app secrets as non-confidential. Order: client chosen > own client in Settings >
   built-in (saved once, secret in the keychain). Without the secrets the app behaves as before.
+- 2026-12-12, Phase 5: **TikTok is drafts only** (inbox upload, `video.upload` scope). No Direct
+  Post: unaudited it is private-only and needs a private account. Jobs end `limited` /
+  `draft_inbox`; the Dashboard shows "Draft in your TikTok app" and **Copy caption** (the inbox
+  upload carries no caption). TikTok also gets a **built-in client** from
+  `FANOUT_TIKTOK_CLIENT_KEY` / `FANOUT_TIKTOK_CLIENT_SECRET`, same order as YouTube.
+  `sign_in_setup -> {youtube, tiktok}` replaced `youtube_setup`; `client_for(platform)` replaced
+  `youtube_client`. OAuth `Dialect::Tiktok`: `client_key`, comma scopes, hex PKCE, errors in a
+  200 body, revoke with key and secret.
 - Phase 0 live verification is **not done**: it needs the user's developer
   accounts (checklist: `docs/verification-2026-12.md`). Platform facts in
   `catalog.rs` are the 2026-12-10 research values.
@@ -58,6 +67,7 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
 | Phase 4 (Meta, superseded; on branch `phase-4-meta` only) | `oauth::loopback::LoopbackHost` (localhost redirects), `oauth2::Provider` fixed port and host plus Meta error objects, `adapters/meta/{mod,auth,instagram,facebook}.rs` (Connect Meta, IG Reels resumable upload with publish-limit check and crash reconciliation, FB Page Reel or Page video), registry and runner dispatch, `connect_meta` command, Accounts Meta card, Compose Instagram counters and share to feed, Facebook Reel hint, Settings Meta label, `docs/setup/meta.md`. 340 Rust tests, 95.13% lines; 90 UI tests, 99.45% lines. Evidence: `docs/tdd/phase-4-meta.tdd.md` |
 | Phase 4 rework (Instagram assisted) | Meta API code removed (`adapters/meta`, `connect_meta`, share to feed, Facebook UI). `adapters/instagram.rs` (Reels limits, username and post-link checks), `accounts::add_manual`, `jobs::mark_posted`, `registry::is_manual`, runner skips manual jobs, commands `add_manual_account`, `manual_caption`, `start_manual_post`, `mark_posted`, Accounts username form, Dashboard Post on Instagram and Mark as posted, `docs/setup/instagram.md`. 319 Rust tests, 94.89% lines; 90 UI tests, 98.99% lines. Evidence: `docs/tdd/phase-4-instagram.tdd.md` |
 | One-click YouTube | `BuiltinClient` (build-time env), `publishing::{youtube_client, youtube_setup}`, `connect_youtube(Option<Uuid>)`, command `youtube_setup`, Accounts one-click card with Google warning steps, workflow env, `docs/setup/youtube.md` Part A (builder, once) / Part B (user). App 50 tests; UI 92 tests, 99% lines. Evidence: `docs/tdd/phase-4-simple-youtube.tdd.md` |
+| Phase 5 (TikTok) | `oauth2::Dialect`, `adapters/tiktok/{mod,auth,metadata,upload}.rs` (Login Kit desktop, chunked `FILE_UPLOAD` to the inbox, `publish_id` checkpoint so a finished upload resumes with a status check only, upload host pinned to `*.tiktokapis.com`, pending-draft limit, reauth and rate-limit mapping), registry and runner (`attempt_tiktok`, `limited/draft_inbox`), app `client_for`, `connect_tiktok`, `sign_in_setup`, `caption`, TikTok disconnect, workflow env, Accounts TikTok card, Compose draft note and 2,200 counter, Dashboard draft row and Copy caption, `docs/setup/tiktok.md`, privacy policy TikTok section. Core 291, app 59 tests, 95.65% lines; UI 99 tests, 98.82% lines. Evidence: `docs/tdd/phase-5-tiktok.tdd.md` |
 | Phase 2 checks | 237 Rust tests, 95.19% lines; 63 UI tests, 99.27% lines / 91.12% branches; smoke launch OK. Evidence: `docs/tdd/phase-2-bluesky.tdd.md` |
 
 ## Environment notes (non-obvious)
@@ -96,5 +106,11 @@ current order), `CLAUDE.md`, and `docs/tdd/phase-*.tdd.md`.
    `docs/verification-2026-12.md` row 9.
 3. Still pending from Phase 3: the live YouTube run (Short or not; Public kept private or not)
    and the live Bluesky run.
-4. Phase 5: TikTok (PLAN.md section 9). Start with the vendor-doc check (Desktop Login Kit
-   redirect and PKCE encoding, inbox upload vs direct post unaudited).
+4. TikTok: the builder does `docs/setup/tiktok.md` Part A (developer app, Login Kit Desktop
+   redirect `http://127.0.0.1:*/callback`, Content Posting API with Direct Post off, sandbox
+   target user, two GitHub secrets) and re-runs **windows-installer** on `phase-5-tiktok`. Then
+   the user clicks Connect TikTok and publishes one video. Record verification rows 5 and 6
+   (inbox upload from a sandbox app; desktop redirect and hex PKCE accepted). If the sandbox
+   refuses inbox upload, submit the app for review.
+5. YouTube Shorts option (the user's friend mainly uploads Shorts): requested 2026-12-12.
+6. Phase 6: media pipeline (PLAN.md section 9).

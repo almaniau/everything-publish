@@ -1,0 +1,93 @@
+# Connect TikTok
+
+Fanout sends each video to your **TikTok app as a draft**. TikTok then shows a notification on
+your phone: open it, paste the caption, choose who can see the video, and post. Fanout never
+posts publicly on its own; TikTok only allows that for apps that pass its audit.
+
+There are two parts. **Part A** is done once, by whoever builds Fanout (about 20 minutes, free).
+After that, the person using Fanout only does **Part B**. No Fanout server is involved: the
+computer talks to TikTok directly, and the sign-in is kept in Windows Credential Manager.
+
+## Part B: connect and post (the person using Fanout)
+
+1. Open Fanout, go to **Accounts**, and click **Connect TikTok**.
+2. Your web browser opens a TikTok page. Sign in to your TikTok account and click
+   **Authorize**. Leave every permission ticked.
+3. The browser says you can close it. Back in Fanout, your account appears under
+   **Connected accounts**. Done.
+
+To post:
+
+1. In **Compose**, tick your TikTok account, write the caption, and click **Publish now**.
+2. On the **Dashboard**, the row changes to **Draft in your TikTok app**. Click **Copy caption**.
+3. On your phone, open TikTok. Tap the notification (or **Profile > Drafts / Inbox**), paste the
+   caption, choose who can see it, and tap **Post**.
+
+TikTok allows only about 5 drafts waiting at a time. If Fanout says the limit is reached, post or
+delete the waiting drafts in the TikTok app, then click **Retry**.
+
+## Part A: build TikTok sign-in into Fanout (once)
+
+### A1. Create a TikTok developer app
+
+1. Go to <https://developers.tiktok.com/> and log in (any TikTok account works).
+2. **Manage apps > Connect an app**. Name it `Fanout`. Category: anything that fits (for
+   example **Video**). Description: `Personal tool that sends my videos to my TikTok drafts.`
+3. Privacy policy URL: `https://github.com/almaniau/everything-publish/blob/main/docs/privacy.md`
+   (until the branch is merged, use the `phase-5-tiktok` branch in that link). Terms of service
+   URL: the repository home page.
+4. Platforms: tick **Desktop**.
+
+### A2. Add Login Kit and the Content Posting API
+
+1. **Add products > Login Kit**. Under Desktop, add the redirect URI
+   `http://127.0.0.1:*/callback` exactly (the `*` lets Fanout pick a free port each time).
+2. **Add products > Content Posting API**. Leave **Direct Post** turned **off**. Fanout only uses
+   upload to drafts.
+3. Scopes should list `user.info.basic` and `video.upload`. Fanout asks for nothing else.
+
+### A3. Let the TikTok account use the app
+
+Pick one:
+
+- **Sandbox (no review, try this first):** open the app's **Sandbox** tab, create a sandbox,
+  and add the TikTok account that will post as a **target user** (up to 10 accounts). Use the
+  sandbox **Client key** and **Client secret** in A4.
+- **Submit for review:** if Part B later fails with a message that the app is not allowed to
+  upload, click **Submit for review** with a short screen recording of Part B. Review takes days
+  to two weeks. After approval, use the production **Client key** and **Client secret**.
+
+### A4. Add them to GitHub and rebuild the installer
+
+1. On GitHub, open the Fanout repository, **Settings > Secrets and variables > Actions >
+   New repository secret**.
+2. Name `FANOUT_TIKTOK_CLIENT_KEY`, value: the Client key. **Add secret**.
+3. Again: name `FANOUT_TIKTOK_CLIENT_SECRET`, value: the Client secret. **Add secret**.
+4. Open the latest **windows-installer** run on the branch and click **Re-run all jobs** (or
+   push any commit). Install the new `fanout-windows-installer` artifact; its **Connect TikTok**
+   works with no further setup.
+
+Never paste the secret into a chat, an issue, or a file in the repository. Like Google's, a
+desktop app's TikTok secret can be pulled out of the installer by a determined person; keeping
+it out of the repository just stops strangers from using your app's draft limits.
+
+### Advanced: use your own TikTok app instead
+
+On a copy of Fanout without built-in sign-in, do A1 to A3, then paste the Client key and secret
+in **Settings > Developer credentials** (platform **TikTok**, **Save credentials**) and click
+**Connect TikTok**. A client saved in Settings is always used before the built-in one.
+
+## Limits you should know
+
+| Limit | What happens in Fanout |
+|---|---|
+| About 5 drafts waiting at a time | The job fails with "TikTok allows only a few drafts waiting in your inbox". Post or delete drafts in the TikTok app, then **Retry**. |
+| Videos up to 10 minutes and 4 GB | Compose refuses longer or larger files before anything is sent. |
+| Captions up to 2,200 characters | Compose counts them. TikTok drafts carry no caption: use **Copy caption** and paste it in the app. |
+| Sign-in expires after about a year | The row says **Reconnect needed**: click **Connect TikTok** again. |
+
+## Disconnect
+
+**Accounts > Disconnect** tells TikTok to cancel Fanout's access and deletes the sign-in from
+Credential Manager. You can also remove Fanout in the TikTok app under **Settings and privacy >
+Security > Manage app permissions**.

@@ -32,6 +32,16 @@ data, and does not use it for advertising.
 Uploads are also subject to the [YouTube Terms of Service](https://www.youtube.com/t/terms) and
 the [Google Privacy Policy](https://policies.google.com/privacy).
 
+## TikTok
+
+When you click Connect TikTok, you sign in with TikTok and allow Fanout to read your basic
+profile (name and account ID) and to upload videos to your TikTok drafts. Fanout uses this access
+only to send the videos you choose to your drafts and to show which account is connected. It
+never posts publicly for you: you finish each post in the TikTok app. Your computer talks to
+TikTok directly. Uploads are subject to TikTok's
+[Terms of Service](https://www.tiktok.com/legal/terms-of-service) and
+[Privacy Policy](https://www.tiktok.com/legal/privacy-policy).
+
 ## Other platforms
 
 Bluesky sign-ins work the same way: stored only on your computer and used only to post what you
@@ -41,9 +51,10 @@ yourself.
 ## Removing access
 
 - In Fanout, click **Disconnect** on an account. For YouTube, Fanout asks Google to revoke the
-  sign-in and deletes it from your computer.
+  sign-in and deletes it from your computer; for TikTok, it asks TikTok to do the same.
 - You can also remove Fanout's access at any time at
-  <https://myaccount.google.com/permissions>.
+  <https://myaccount.google.com/permissions> (Google) or in the TikTok app under **Settings and
+  privacy > Security > Manage app permissions**.
 - Uninstalling Fanout removes the app; your connected accounts can be disconnected first.
 
 ## Contact
