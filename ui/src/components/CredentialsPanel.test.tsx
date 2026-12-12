@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { IpcError } from '../lib/ipc';
-import { catalog, metaCredential, ytCredential } from '../test/fixtures';
+import { catalog, ytCredential } from '../test/fixtures';
 import { CredentialsPanel, type CredentialsPanelProps } from './CredentialsPanel';
 
 function setup(overrides: Partial<CredentialsPanelProps> = {}) {
@@ -22,7 +22,7 @@ describe('CredentialsPanel', () => {
   it('offers only platforms that take developer credentials', () => {
     setup();
     const options = within(screen.getByLabelText(/platform/i)).getAllByRole('option').map((o) => o.textContent);
-    expect(options).toEqual(['Mastodon', 'YouTube', 'Meta (Facebook and Instagram)', 'LinkedIn']);
+    expect(options).toEqual(['Mastodon', 'YouTube', 'LinkedIn']);
   });
 
   it('shows the free-tier summary for the selected platform', async () => {
@@ -127,28 +127,5 @@ describe('CredentialsPanel', () => {
     await user.click(screen.getByRole('button', { name: /delete/i }));
     await user.click(screen.getByRole('button', { name: /confirm delete/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('used by 1 connected account(s)');
-  });
-
-  it('sets up the Meta app with a localhost redirect on the fixed port', async () => {
-    const { user, props } = setup();
-    await user.selectOptions(screen.getByLabelText(/platform/i), 'facebook_page');
-    expect(screen.getByLabelText(/redirect port/i)).toHaveValue(53682);
-    expect(screen.getByText('http://localhost:53682/callback')).toBeInTheDocument();
-    await user.type(screen.getByLabelText(/app id/i), '1234567890');
-    await user.type(screen.getByLabelText(/app secret/i), 'shh');
-    await user.click(screen.getByRole('button', { name: /save credentials/i }));
-    expect(props.onCreate).toHaveBeenCalledWith({
-      platform: 'facebook_page',
-      client_id: '1234567890',
-      client_secret: 'shh',
-      redirect_port: 53682,
-      instance_url: null,
-    });
-  });
-
-  it('labels a saved Meta app for both Facebook and Instagram', () => {
-    setup({ credentials: [metaCredential] });
-    const table = screen.getByRole('table');
-    expect(within(table).getByText('Meta (Facebook and Instagram)')).toBeInTheDocument();
   });
 });

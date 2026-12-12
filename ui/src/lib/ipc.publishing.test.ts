@@ -3,8 +3,7 @@ import {
   blueskyAccount,
   instagramAccount,
   job,
-  metaCredential,
-  pageAccount,
+  manualJob,
   video,
   youtubeAccount,
   ytCredential,
@@ -44,12 +43,22 @@ describe('publishing ipc', () => {
     expect(invoke).toHaveBeenCalledWith('connect_youtube', { credentialId: ytCredential.id });
   });
 
-  it('connects Meta and returns every Page and Instagram account it saved', async () => {
-    invoke.mockResolvedValue([pageAccount, instagramAccount]);
-    await expect(api.connectMeta(metaCredential.id)).resolves.toEqual([pageAccount, instagramAccount]);
-    expect(invoke).toHaveBeenCalledWith('connect_meta', { credentialId: metaCredential.id });
-    invoke.mockResolvedValue([{ ...pageAccount, page_token: 'leak' }]);
-    await expect(api.connectMeta(metaCredential.id)).rejects.toMatchObject({ code: 'internal' });
+  it('adds Instagram by username and hands over manual posts', async () => {
+    invoke.mockResolvedValue(instagramAccount);
+    await expect(api.addManualAccount('instagram', 'me.reels')).resolves.toEqual(instagramAccount);
+    expect(invoke).toHaveBeenLastCalledWith('add_manual_account', { platform: 'instagram', handle: 'me.reels' });
+    invoke.mockResolvedValue({ caption: 'New reel' });
+    await expect(api.manualCaption(manualJob.id)).resolves.toEqual({ caption: 'New reel' });
+    expect(invoke).toHaveBeenLastCalledWith('manual_caption', { id: manualJob.id });
+    invoke.mockResolvedValue({ caption: 'New reel', path: '/v/clip.mp4' });
+    await expect(api.manualCaption(manualJob.id)).rejects.toMatchObject({ code: 'internal' });
+    invoke.mockResolvedValue(null);
+    await expect(api.startManualPost(manualJob.id)).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenLastCalledWith('start_manual_post', { id: manualJob.id });
+    const posted = { ...manualJob, status: 'limited', error_code: 'manual', remote_url: 'https://www.instagram.com/me.reels/' };
+    invoke.mockResolvedValue(posted);
+    await expect(api.markPosted(manualJob.id, null)).resolves.toEqual(posted);
+    expect(invoke).toHaveBeenLastCalledWith('mark_posted', { id: manualJob.id, url: null });
   });
 
   it('chooses and lists videos', async () => {
@@ -70,7 +79,6 @@ describe('publishing ipc', () => {
       title: 'My short',
       privacy: 'unlisted' as const,
       made_for_kids: false,
-      share_to_feed: null,
     };
     invoke.mockResolvedValue([job]);
     await expect(api.publishNow(input)).resolves.toEqual([job]);

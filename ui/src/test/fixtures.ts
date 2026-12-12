@@ -20,9 +20,8 @@ export const catalog: PlatformInfo[] = [
   { ...base, id: 'bluesky', label: 'Bluesky', verdict: 'full', summary: 'Free.', requires_client_id: false, requires_client_secret: false, requires_instance_url: false, redirect_mode: 'random' },
   { ...base, id: 'mastodon', label: 'Mastodon', verdict: 'full', summary: 'Server limits.', requires_client_id: false, requires_client_secret: false, requires_instance_url: true, redirect_mode: 'fixed' },
   { ...base, id: 'youtube', label: 'YouTube', verdict: 'full', summary: 'About 100 uploads per day.', requires_client_id: true, requires_client_secret: true, requires_instance_url: false, redirect_mode: 'random' },
-  { ...base, id: 'facebook_page', label: 'Facebook Page', verdict: 'full', summary: 'Pages you manage.', requires_client_id: true, requires_client_secret: true, requires_instance_url: false, redirect_mode: 'fixed' },
-  { ...base, id: 'instagram', label: 'Instagram Reels', verdict: 'limited', summary: 'Business or Creator account.', requires_client_id: true, requires_client_secret: true, requires_instance_url: false, redirect_mode: 'fixed' },
   { ...base, id: 'linkedin', label: 'LinkedIn', verdict: 'limited', summary: 'Reconnect every 60 days.', requires_client_id: true, requires_client_secret: true, requires_instance_url: false, redirect_mode: 'fixed' },
+  { ...base, id: 'instagram', label: 'Instagram', verdict: 'manual_only', summary: 'No setup.', requires_client_id: false, requires_client_secret: false, requires_instance_url: false, redirect_mode: 'none' },
   { ...base, id: 'x', label: 'X', verdict: 'manual_only', summary: 'No free API.', requires_client_id: false, requires_client_secret: false, requires_instance_url: false, redirect_mode: 'none' },
 ];
 
@@ -112,31 +111,27 @@ export const landscape: Video = {
   height: 1080,
 };
 
-export const metaCredential: ClientCredential = {
-  ...ytCredential,
-  id: '01930000-0000-7000-8000-000000000002',
-  platform: 'facebook_page',
-  client_id: '1234567890',
-  redirect_mode: 'fixed',
-  redirect_port: 53682,
-};
-
-export const pageAccount: ConnectedAccount = {
-  ...blueskyAccount,
-  id: '01930000-0000-7000-8000-0000000000aa',
-  platform: 'facebook_page',
-  credential_id: metaCredential.id,
-  remote_account_id: 'P1',
-  handle: 'My Page',
-  display_name: 'My Page',
-  server_url: null,
-  scopes_granted: ['pages_manage_posts'],
-};
-
 export const instagramAccount: ConnectedAccount = {
-  ...pageAccount,
+  ...blueskyAccount,
   id: '01930000-0000-7000-8000-0000000000ab',
   platform: 'instagram',
-  remote_account_id: 'IG1',
+  credential_id: null,
+  remote_account_id: 'me.reels',
   handle: 'me.reels',
+  display_name: null,
+  server_url: null,
+  scopes_granted: [],
+  access_expires_at: null,
+};
+
+/** An Instagram job waiting for the user to post it. */
+export const manualJob: Job = {
+  ...job,
+  id: '01930000-0000-7000-8000-0000000000c9',
+  account_id: instagramAccount.id,
+  platform: 'instagram',
+  account_handle: 'me.reels',
+  status: 'pending',
+  phase: null,
+  progress_pct: null,
 };

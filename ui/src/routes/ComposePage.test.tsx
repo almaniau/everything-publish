@@ -6,7 +6,6 @@ import {
   instagramAccount,
   job,
   landscape,
-  pageAccount,
   video,
   youtubeAccount,
 } from '../test/fixtures';
@@ -88,7 +87,6 @@ describe('ComposePage', () => {
       title: null,
       privacy: null,
       made_for_kids: null,
-      share_to_feed: null,
     });
     await waitFor(() => expect(onPublished).toHaveBeenCalled());
   });
@@ -167,7 +165,6 @@ describe('ComposePage', () => {
       title: 'My short',
       privacy: 'unlisted',
       made_for_kids: false,
-      share_to_feed: null,
     });
   });
 
@@ -211,17 +208,16 @@ describe('ComposePage', () => {
     expect(screen.getByRole('button', { name: /publish now/i })).toBeEnabled();
   });
 
-  it('shares Instagram reels to the feed unless turned off', async () => {
+  it('tells you that you post to Instagram yourself', async () => {
     api.listAccounts.mockResolvedValue([instagramAccount]);
     api.publishNow.mockResolvedValue([job]);
     const user = userEvent.setup();
     render(<ComposePage onPublished={vi.fn()} />);
     await user.selectOptions(await screen.findByLabelText(/^video$/i), video.id);
-    expect(screen.queryByRole('checkbox', { name: /share to feed/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/you post this one yourself/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole('checkbox', { name: /@me.reels/ }));
-    const share = screen.getByRole('checkbox', { name: /share to feed/i });
-    expect(share).toBeChecked();
-    await user.click(share);
+    expect(screen.getByText(/you post this one yourself/i)).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /share to feed/i })).not.toBeInTheDocument();
     await user.type(screen.getByLabelText(/caption/i), 'New reel #fanout');
     await user.click(screen.getByRole('button', { name: /publish now/i }));
     expect(api.publishNow).toHaveBeenCalledWith({
@@ -232,7 +228,6 @@ describe('ComposePage', () => {
       title: null,
       privacy: null,
       made_for_kids: null,
-      share_to_feed: false,
     });
   });
 
@@ -255,19 +250,5 @@ describe('ComposePage', () => {
     await user.clear(caption);
     await user.paste('x'.repeat(2200));
     expect(publish).toBeEnabled();
-  });
-
-  it('names Facebook Pages without an @ and explains Reel versus Page video', async () => {
-    api.listAccounts.mockResolvedValue([pageAccount]);
-    api.listVideos.mockResolvedValue([video, landscape]);
-    const user = userEvent.setup();
-    render(<ComposePage onPublished={vi.fn()} />);
-    await user.selectOptions(await screen.findByLabelText(/^video$/i), video.id);
-    const box = screen.getByRole('checkbox', { name: /my page/i });
-    expect(box.closest('label')).not.toHaveTextContent('@My Page');
-    await user.click(box);
-    expect(screen.getByText(/will be a facebook reel/i)).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText(/^video$/i), landscape.id);
-    expect(screen.getByText(/facebook page video/i)).toBeInTheDocument();
   });
 });

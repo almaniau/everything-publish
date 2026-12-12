@@ -1,9 +1,16 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { job } from '../test/fixtures';
+import { job, manualJob } from '../test/fixtures';
 
-const api = { listJobs: vi.fn(), retryJob: vi.fn(), openPost: vi.fn() };
+const api = {
+  listJobs: vi.fn(),
+  retryJob: vi.fn(),
+  openPost: vi.fn(),
+  manualCaption: vi.fn(),
+  startManualPost: vi.fn(),
+  markPosted: vi.fn(),
+};
 vi.mock('../lib/ipc', async (orig) => ({ ...(await orig<typeof import('../lib/ipc')>()), api }));
 
 const { DashboardPage } = await import('./DashboardPage');
@@ -32,7 +39,16 @@ beforeEach(() => {
   api.listJobs.mockResolvedValue([job, failed, published]);
   api.retryJob.mockResolvedValue({ ...failed, status: 'pending' });
   api.openPost.mockResolvedValue(undefined);
+  api.manualCaption.mockResolvedValue({ caption: 'New reel #fanout' });
+  api.startManualPost.mockResolvedValue(undefined);
+  api.markPosted.mockResolvedValue({ ...manualJob, status: 'limited', error_code: 'manual' });
 });
+
+function clipboard(writeText: (text: string) => Promise<void>) {
+  const spy = vi.fn(writeText);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: spy }, configurable: true });
+  return spy;
+}
 
 describe('DashboardPage', () => {
   it('shows each job with its status and progress', async () => {
@@ -106,5 +122,77 @@ describe('DashboardPage', () => {
     const rows = await screen.findAllByRole('row');
     expect(rows[1]).toHaveTextContent(/processing/i);
     expect(rows[1]).not.toHaveTextContent(/bluesky/i);
+  });
+
+  it('hands a waiting Instagram post over: caption copied, then Instagram opened', async () => {
+    api.listJobs.mockResolvedValue([manualJob]);
+    const user = userEvent.setup();
+    const write = clipboard(() => Promise.resolve());
+    render(<DashboardPage pollMs={60_000} />);
+    const row = (await screen.findByText('@me.reels')).closest('tr') as HTMLElement;
+    expect(row).toHaveTextContent(/ready for you to post/i);
+    expect(row).not.toHaveTextContent(/waiting/i);
+    await user.click(within(row).getByRole('button', { name: /post on instagram/i }));
+    expect(api.manualCaption).toHaveBeenCalledWith(manualJob.id);
+    expect(write).toHaveBeenCalledWith('New reel #fanout');
+    await waitFor(() => expect(api.startManualPost).toHaveBeenCalledWith(manualJob.id));
+    expect(write.mock.invocationCallOrder[0]).toBeLessThan(api.startManualPost.mock.invocationCallOrder[0]);
+    expect(await screen.findByText(/caption copied/i)).toBeInTheDocument();
+    expect(screen.getByText(/click create/i)).toBeInTheDocument();
+  });
+
+  it('shows the caption to copy by hand when the clipboard is refused', async () => {
+    api.listJobs.mockResolvedValue([manualJob]);
+    const user = userEvent.setup();
+    clipboard(() => Promise.reject(new Error('not allowed')));
+    render(<DashboardPage pollMs={60_000} />);
+    await user.click(await screen.findByRole('button', { name: /post on instagram/i }));
+    const box = await screen.findByLabelText(/caption to copy/i);
+    expect(box).toHaveValue('New reel #fanout');
+    expect(box).toHaveAttribute('readonly');
+    expect(api.startManualPost).toHaveBeenCalledWith(manualJob.id);
+  });
+
+  it('marks a manual post as posted with the reel link or without one', async () => {
+    api.listJobs.mockResolvedValue([manualJob]);
+    const user = userEvent.setup();
+    render(<DashboardPage pollMs={60_000} />);
+    await user.click(await screen.findByRole('button', { name: /mark as posted/i }));
+    await user.type(screen.getByLabelText(/link to your post/i), ' https://www.instagram.com/reel/A1/ ');
+    await user.click(screen.getByRole('button', { name: /confirm/i }));
+    expect(api.markPosted).toHaveBeenCalledWith(manualJob.id, 'https://www.instagram.com/reel/A1/');
+    await user.click(await screen.findByRole('button', { name: /mark as posted/i }));
+    await user.click(screen.getByRole('button', { name: /confirm/i }));
+    expect(api.markPosted).toHaveBeenLastCalledWith(manualJob.id, null);
+  });
+
+  it('reports a rejected link and keeps the form open', async () => {
+    api.listJobs.mockResolvedValue([manualJob]);
+    api.markPosted.mockRejectedValue(new IpcError('invalid', 'Paste the link of the Instagram post or reel.'));
+    const user = userEvent.setup();
+    render(<DashboardPage pollMs={60_000} />);
+    await user.click(await screen.findByRole('button', { name: /mark as posted/i }));
+    await user.type(screen.getByLabelText(/link to your post/i), 'https://evil.example/');
+    await user.click(screen.getByRole('button', { name: /confirm/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/paste the link/i);
+    expect(screen.getByLabelText(/link to your post/i)).toBeInTheDocument();
+  });
+
+  it('shows posts you made as Posted by you with a link', async () => {
+    api.listJobs.mockResolvedValue([
+      {
+        ...manualJob,
+        status: 'limited',
+        error_code: 'manual',
+        error_message: 'You posted this yourself.',
+        remote_url: 'https://www.instagram.com/reel/A1/',
+      },
+    ]);
+    render(<DashboardPage pollMs={60_000} />);
+    const row = (await screen.findByText('@me.reels')).closest('tr') as HTMLElement;
+    expect(row).toHaveTextContent(/posted by you/i);
+    expect(row).not.toHaveTextContent(/published with limits/i);
+    expect(within(row).getByRole('button', { name: /open post/i })).toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: /mark as posted/i })).not.toBeInTheDocument();
   });
 });

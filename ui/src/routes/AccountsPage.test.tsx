@@ -5,8 +5,6 @@ import {
   blueskyAccount,
   catalog,
   instagramAccount,
-  metaCredential,
-  pageAccount,
   youtubeAccount,
   ytCredential,
 } from '../test/fixtures';
@@ -16,7 +14,7 @@ const api = {
   listAccounts: vi.fn(),
   connectBluesky: vi.fn(),
   connectYoutube: vi.fn(),
-  connectMeta: vi.fn(),
+  addManualAccount: vi.fn(),
   platformCatalog: vi.fn(),
   listCredentials: vi.fn(),
   cancelConnect: vi.fn(),
@@ -158,35 +156,38 @@ describe('AccountsPage', () => {
     expect(x).toHaveTextContent(/assisted manual/i);
   });
 
-  it('connects every Facebook Page and linked Instagram account with one Meta sign-in', async () => {
-    api.listCredentials.mockResolvedValue([ytCredential, metaCredential]);
-    api.connectMeta.mockResolvedValue([pageAccount, instagramAccount]);
+  it('adds an Instagram account by username, with no sign-in', async () => {
+    api.addManualAccount.mockResolvedValue(instagramAccount);
     const user = userEvent.setup();
     render(<AccountsPage onOpenSettings={vi.fn()} />);
-    await user.click(await screen.findByRole('button', { name: /connect meta/i }));
-    expect(api.connectMeta).toHaveBeenCalledWith(metaCredential.id);
-    const page = (await screen.findByText('My Page', { selector: 'strong' })).closest('li');
-    expect(page).toHaveTextContent('Facebook Page');
-    expect(page).not.toHaveTextContent('@My Page');
-    expect(screen.getByText('@me.reels').closest('li')).toHaveTextContent('Instagram Reels');
+    await user.type(await screen.findByLabelText(/instagram username/i), ' @me.reels ');
+    await user.click(screen.getByRole('button', { name: /add instagram/i }));
+    expect(api.addManualAccount).toHaveBeenCalledWith('instagram', '@me.reels');
+    expect(screen.queryByText(/finish signing in/i)).not.toBeInTheDocument();
+    const row = (await screen.findByText('@me.reels')).closest('li');
+    expect(row).toHaveTextContent('Instagram');
+    expect(screen.getByLabelText(/instagram username/i)).toHaveValue('');
   });
 
-  it('sends Meta setup to Settings with the redirect URL to register', async () => {
-    const onOpenSettings = vi.fn();
+  it('explains Instagram needs no setup and works without the keychain', async () => {
+    api.keychainStatus.mockResolvedValue({ available: false, message: 'no dbus' });
     const user = userEvent.setup();
-    render(<AccountsPage onOpenSettings={onOpenSettings} />);
-    const card = (await screen.findByRole('heading', { name: 'Facebook Page' })).closest('article');
-    expect(card).toHaveTextContent(/add your meta app/i);
-    expect(card).toHaveTextContent('http://localhost:53682/callback');
-    expect(screen.queryByRole('button', { name: /connect meta/i })).not.toBeInTheDocument();
-    await user.click(within(card as HTMLElement).getByRole('button', { name: /open settings/i }));
-    expect(onOpenSettings).toHaveBeenCalled();
-  });
-
-  it('explains that Instagram connects through its Facebook Page', async () => {
     render(<AccountsPage onOpenSettings={vi.fn()} />);
-    const card = (await screen.findByRole('heading', { name: 'Instagram Reels' })).closest('article');
-    expect(card).toHaveTextContent(/connects through the facebook page/i);
+    const card = (await screen.findByRole('heading', { name: 'Instagram' })).closest('article') as HTMLElement;
+    expect(card).toHaveTextContent(/no setup/i);
     expect(card).not.toHaveTextContent(/coming soon/i);
+    const add = within(card).getByRole('button', { name: /add instagram/i });
+    expect(add).toBeDisabled();
+    await user.type(within(card).getByLabelText(/instagram username/i), 'me.reels');
+    expect(add).toBeEnabled();
+  });
+
+  it('reports Instagram username problems', async () => {
+    api.addManualAccount.mockRejectedValue(new IpcError('invalid', 'Enter your Instagram username.'));
+    const user = userEvent.setup();
+    render(<AccountsPage onOpenSettings={vi.fn()} />);
+    await user.type(await screen.findByLabelText(/instagram username/i), 'not valid!');
+    await user.click(screen.getByRole('button', { name: /add instagram/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter your Instagram username.');
   });
 });
