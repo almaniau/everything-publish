@@ -1,5 +1,5 @@
 //! Generic OAuth 2.0 authorization-code flow for desktop apps (RFC 6749, RFC 7636 PKCE,
-//! RFC 8252 loopback redirect). Used by Google (YouTube) now, and by TikTok and LinkedIn later.
+//! RFC 8252 loopback redirect). Used by Google (YouTube) and TikTok, and by LinkedIn later.
 //!
 //! The client ID and optional secret are the user's own (bring your own credentials). Tokens
 //! are returned to the caller, which stores them only in the OS keychain.
@@ -32,6 +32,33 @@ pub struct Provider {
     pub redirect_port: RedirectPort,
     /// `127.0.0.1` or `localhost` in the redirect URI.
     pub redirect_host: LoopbackHost,
+    /// Standard OAuth 2.0, or TikTok's variant of it.
+    pub dialect: Dialect,
+}
+
+/// How a provider departs from standard OAuth 2.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    Standard,
+    /// TikTok: `client_key` instead of `client_id`, comma-separated scopes, a hex-encoded PKCE
+    /// challenge, errors returned in a 200 body, and revocation that names the client.
+    Tiktok,
+}
+
+impl Dialect {
+    fn client_param(self) -> &'static str {
+        match self {
+            Dialect::Standard => "client_id",
+            Dialect::Tiktok => "client_key",
+        }
+    }
+
+    fn scope_separator(self) -> &'static str {
+        match self {
+            Dialect::Standard => " ",
+            Dialect::Tiktok => ",",
+        }
+    }
 }
 
 /// The user's registered developer app.
@@ -60,14 +87,17 @@ pub struct PendingAuthorization {
 /// Build the authorization URL with a fresh state and PKCE verifier. Pure; no network.
 pub fn authorization_request(provider: &Provider, client: &OAuthClient, redirect_uri: &str) -> PendingAuthorization {
     let state = ExpectedState::generate();
-    let pkce = Pkce::generate();
+    let pkce = match provider.dialect {
+        Dialect::Standard => Pkce::generate(),
+        Dialect::Tiktok => Pkce::generate_hex(),
+    };
     let mut url = provider.auth_url.clone();
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("response_type", "code")
-            .append_pair("client_id", &client.id)
+            .append_pair(provider.dialect.client_param(), &client.id)
             .append_pair("redirect_uri", redirect_uri)
-            .append_pair("scope", &provider.scopes.join(" "))
+            .append_pair("scope", &provider.scopes.join(provider.dialect.scope_separator()))
             .append_pair("state", state.value())
             .append_pair("code_challenge", pkce.challenge())
             .append_pair("code_challenge_method", METHOD);
@@ -94,7 +124,7 @@ async fn token_request(
     client: &OAuthClient,
     mut form: Vec<(&str, &str)>,
 ) -> Result<TokenSet, AuthError> {
-    form.push(("client_id", &client.id));
+    form.push((provider.dialect.client_param(), &client.id));
     if let Some(secret) = &client.secret {
         form.push(("client_secret", secret.expose()));
     }
@@ -107,8 +137,10 @@ async fn token_request(
         .map_err(|_| AuthError::Network(host_of(&provider.token_url)))?;
     let status = resp.status();
     let body = read_json(resp).await?;
-    if !status.is_success() {
-        let code = body.get("error").and_then(|e| e.as_str()).unwrap_or_default();
+    // TikTok reports token errors in a 200 body; nobody returns an `error` with a token.
+    let error = body.get("error").and_then(|e| e.as_str()).filter(|e| !e.is_empty());
+    if !status.is_success() || error.is_some() {
+        let code = error.unwrap_or_default();
         return Err(match code {
             "invalid_grant" => AuthError::InvalidGrant,
             "invalid_client" | "unauthorized_client" => AuthError::Invalid(format!(
@@ -179,6 +211,34 @@ pub async fn revoke(http: &Client, provider: &Provider, token: &SecretString) ->
     }
 }
 
+/// Revoke a token where the provider wants the client named too (TikTok).
+pub async fn revoke_with_client(
+    http: &Client,
+    provider: &Provider,
+    client: &OAuthClient,
+    token: &SecretString,
+) -> Result<(), AuthError> {
+    let Some(url) = &provider.revoke_url else { return Ok(()) };
+    let mut form = vec![
+        (provider.dialect.client_param(), client.id.as_str()),
+        ("token", token.expose()),
+    ];
+    if let Some(secret) = &client.secret {
+        form.push(("client_secret", secret.expose()));
+    }
+    let resp = http
+        .post(url.clone())
+        .form(&form)
+        .send()
+        .await
+        .map_err(|_| AuthError::Network(host_of(url)))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(AuthError::Protocol(format!("revocation returned {}", resp.status())))
+    }
+}
+
 /// Full interactive sign-in: loopback listener on the provider's port (random or fixed),
 /// system browser, code exchange.
 pub async fn authorize(
@@ -218,6 +278,7 @@ pub mod testing {
             allow_insecure: true,
             redirect_port: RedirectPort::Random,
             redirect_host: LoopbackHost::Ip,
+            dialect: Dialect::Standard,
         }
     }
 
@@ -526,7 +587,9 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let e = refresh(&http_client(), &p, &client(), &SecretString::new("old")).await.unwrap_err();
+        let e = refresh(&http_client(), &p, &client(), &SecretString::new("old"))
+            .await
+            .unwrap_err();
         assert!(matches!(e, AuthError::InvalidGrant), "{e:?}");
     }
 

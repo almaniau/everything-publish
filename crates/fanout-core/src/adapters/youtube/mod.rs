@@ -12,7 +12,7 @@ pub mod upload;
 use url::Url;
 
 use crate::oauth::loopback::{LoopbackHost, RedirectPort};
-use crate::oauth::oauth2::Provider;
+use crate::oauth::oauth2::{Dialect, Provider};
 
 /// Upload a video, and read the signed-in user's channel (title and handle).
 pub const SCOPES: [&str; 2] = [
@@ -80,6 +80,7 @@ impl Endpoints {
             allow_insecure: self.allow_insecure,
             redirect_port: RedirectPort::Random,
             redirect_host: LoopbackHost::Ip,
+            dialect: Dialect::Standard,
         }
     }
 }
