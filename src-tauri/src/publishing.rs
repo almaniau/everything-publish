@@ -7,6 +7,7 @@ use fanout_core::adapters::bluesky::auth as bsky_auth;
 use fanout_core::adapters::youtube::auth as yt_auth;
 use fanout_core::adapters::{instagram, registry};
 use fanout_core::catalog;
+use fanout_core::credentials::{self, NewClientCredential};
 use fanout_core::jobs::{self, Job, JobStatus, Privacy, ResolvedMetadata};
 use fanout_core::media::locate::{locate, Search, Tool};
 use fanout_core::media::probe;
@@ -23,7 +24,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::api::{db, secrets, ApiError, ApiResult, ErrorCode};
-use crate::state::{AppState, BuiltinClient};
+use crate::state::AppState;
 
 impl From<AuthError> for ApiError {
     fn from(e: AuthError) -> Self {
@@ -87,12 +88,60 @@ pub async fn connect_bluesky(state: &AppState, browser: &dyn Browser, handle: St
 
 /// Interactive YouTube sign-in with the user's own Google OAuth client (from Settings).
 /// Fails closed without the keychain, and checks the credential before opening a browser.
+/// Whether this copy of Fanout has Google sign-in built in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct YoutubeSetup {
+    pub built_in: bool,
+}
+
+pub fn youtube_setup(state: &AppState) -> YoutubeSetup {
+    YoutubeSetup {
+        built_in: state.google_client.is_some(),
+    }
+}
+
+/// The Google client to connect with: the one asked for, else the user's own saved client,
+/// else the built-in client (saved once, its secret in the keychain like any other).
+pub fn youtube_client(state: &AppState, requested: Option<Uuid>) -> ApiResult<Uuid> {
+    if let Some(id) = requested {
+        return Ok(id);
+    }
+    let mut db = db(state)?;
+    if let Some(own) = credentials::list(&db)?
+        .into_iter()
+        .find(|c| c.platform == PlatformId::Youtube)
+    {
+        return Ok(own.id);
+    }
+    let Some(builtin) = state.google_client.as_ref() else {
+        return Err(ApiError::new(
+            ErrorCode::NotFound,
+            "YouTube sign-in is not built into this copy of Fanout. Add a Google client in Settings first.",
+        ));
+    };
+    let secrets = secrets(state)?;
+    let saved = credentials::create(
+        &mut db,
+        secrets.as_ref(),
+        NewClientCredential {
+            platform: PlatformId::Youtube,
+            client_id: builtin.client_id.clone(),
+            client_secret: Some(builtin.client_secret.clone()),
+            redirect_mode: None,
+            redirect_port: None,
+            instance_url: None,
+        },
+    )?;
+    Ok(saved.id)
+}
+
 pub async fn connect_youtube(
     state: &AppState,
     browser: &dyn Browser,
-    credential_id: Uuid,
+    credential_id: Option<Uuid>,
 ) -> ApiResult<ConnectedAccount> {
     let secrets = secrets(state)?.clone();
+    let credential_id = youtube_client(state, credential_id)?;
     let client = yt_auth::load_client(&*db(state)?, secrets.as_ref(), credential_id)?;
     let cancel = begin_connect(state)?;
     let result = yt_auth::connect(
@@ -369,9 +418,9 @@ pub fn resume_jobs(state: &AppState) -> ApiResult<Vec<Uuid>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::BuiltinClient;
     use fanout_core::accounts::{AccountTokens, NewAccount};
     use fanout_core::adapters::youtube::Endpoints as YoutubeEndpoints;
-    use fanout_core::credentials::{self, NewClientCredential};
     use fanout_core::db::Db;
     use fanout_core::media::probe::{MediaInfo, VideoStream};
     use fanout_core::oauth::browser::testing::CallbackBrowser;
@@ -761,8 +810,14 @@ mod tests {
 
     #[test]
     fn the_built_in_client_fails_closed_without_the_keychain() {
-        let st = with_google(AppState::with_parts(Db::open_in_memory().unwrap(), Err("no secret service".into())));
-        assert_eq!(youtube_client(&st, None).unwrap_err().code, ErrorCode::KeychainUnavailable);
+        let st = with_google(AppState::with_parts(
+            Db::open_in_memory().unwrap(),
+            Err("no secret service".into()),
+        ));
+        assert_eq!(
+            youtube_client(&st, None).unwrap_err().code,
+            ErrorCode::KeychainUnavailable
+        );
     }
 
     #[test]

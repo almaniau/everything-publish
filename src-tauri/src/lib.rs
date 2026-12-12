@@ -64,6 +64,7 @@ pub fn run() {
             commands::list_accounts,
             commands::connect_bluesky,
             commands::connect_youtube,
+            commands::youtube_setup,
             commands::cancel_connect,
             commands::disconnect_account,
             commands::choose_video,

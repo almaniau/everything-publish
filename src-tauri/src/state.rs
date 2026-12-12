@@ -8,7 +8,7 @@ use fanout_core::oauth::atproto::AtprotoConfig;
 use fanout_core::oauth::dpop::NonceStore;
 use fanout_core::oauth::http::{client, HttpClient};
 use fanout_core::oauth::loopback::{CancellationToken, LoopbackConfig};
-use fanout_core::secrets::{KeychainSecretStore, SecretStore};
+use fanout_core::secrets::{KeychainSecretStore, SecretStore, SecretString};
 use fanout_core::CoreResult;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,37 @@ pub struct AppState {
     pub path_env: Option<OsString>,
     /// Folder holding the bundled ffmpeg/ffprobe sidecars (next to the app executable).
     pub bundled_dir: Option<PathBuf>,
+    /// Google desktop OAuth client built into this copy of Fanout, if any, so YouTube connects
+    /// without a developer setup. Google treats installed-app client secrets as non-confidential.
+    pub google_client: Option<BuiltinClient>,
+}
+
+/// An OAuth client compiled into the app (from build-time environment variables).
+#[derive(Debug, Clone)]
+pub struct BuiltinClient {
+    pub client_id: String,
+    pub client_secret: SecretString,
+}
+
+impl BuiltinClient {
+    /// Both parts, trimmed and non-empty, or nothing.
+    pub fn from_parts(client_id: Option<&str>, client_secret: Option<&str>) -> Option<Self> {
+        let id = client_id.map(str::trim).filter(|v| !v.is_empty())?;
+        let secret = client_secret.map(str::trim).filter(|v| !v.is_empty())?;
+        Some(Self {
+            client_id: id.to_owned(),
+            client_secret: SecretString::new(secret),
+        })
+    }
+
+    /// The Google client set at build time by `FANOUT_GOOGLE_CLIENT_ID` and
+    /// `FANOUT_GOOGLE_CLIENT_SECRET` (GitHub Actions secrets for the installer build).
+    pub fn google_from_build() -> Option<Self> {
+        Self::from_parts(
+            option_env!("FANOUT_GOOGLE_CLIENT_ID"),
+            option_env!("FANOUT_GOOGLE_CLIENT_SECRET"),
+        )
+    }
 }
 
 /// The folder Tauri installs `externalBin` sidecars into: the executable's own folder.
@@ -54,6 +85,7 @@ impl AppState {
         };
         let mut state = Self::with_parts(db, secrets);
         state.bundled_dir = std::env::current_exe().ok().as_deref().and_then(bundled_dir_for);
+        state.google_client = BuiltinClient::google_from_build();
         Ok(state)
     }
 
@@ -72,6 +104,7 @@ impl AppState {
             connect_cancel: Mutex::new(None),
             path_env: std::env::var_os("PATH"),
             bundled_dir: None,
+            google_client: None,
         }
     }
 }

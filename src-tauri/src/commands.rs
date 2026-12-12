@@ -107,9 +107,14 @@ pub async fn connect_bluesky<R: Runtime>(
 pub async fn connect_youtube<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
-    credential_id: Uuid,
+    credential_id: Option<Uuid>,
 ) -> ApiResult<ConnectedAccount> {
     publishing::connect_youtube(&state, &SystemBrowser(app), credential_id).await
+}
+
+#[tauri::command]
+pub fn youtube_setup(state: State<'_, AppState>) -> publishing::YoutubeSetup {
+    publishing::youtube_setup(&state)
 }
 
 #[tauri::command]
