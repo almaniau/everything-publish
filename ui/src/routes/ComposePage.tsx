@@ -7,8 +7,7 @@ import {
   INSTAGRAM_MAX_HASHTAGS,
   PLATFORM_SHORT,
   YOUTUBE_MAX_TITLE,
-  accountName,
-  facebookNote,
+  formatHandle,
   graphemeCount,
   hashtagCount,
   shortsNote,
@@ -37,7 +36,6 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
   const [title, setTitle] = useState('');
   const [privacy, setPrivacy] = useState<Privacy | ''>('');
   const [madeForKids, setMadeForKids] = useState<boolean | null>(null);
-  const [shareToFeed, setShareToFeed] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,7 +74,6 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
   const toBluesky = targets.some((a) => a.platform === 'bluesky');
   const toYoutube = targets.some((a) => a.platform === 'youtube');
   const toInstagram = targets.some((a) => a.platform === 'instagram');
-  const toFacebook = targets.some((a) => a.platform === 'facebook_page');
   const hasBluesky = (accounts ?? []).some((a) => a.platform === 'bluesky');
 
   const count = graphemeCount(text);
@@ -93,11 +90,10 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
     videoId !== '' && selected.length > 0 && !(toBluesky && over) && youtubeReady && instagramReady && !busy;
   const current = videos.find((v) => v.id === videoId);
   const shorts = current ? shortsNote(current) : null;
-  const facebookKind = current ? facebookNote(current) : null;
   const textLabel =
     toBluesky || targets.length === 0
       ? 'Post text (also the caption or description on other platforms)'
-      : [toInstagram && 'Caption', (toYoutube || toFacebook) && (toInstagram ? 'description' : 'Description')]
+      : [toInstagram && 'Caption', toYoutube && (toInstagram ? 'description' : 'Description')]
           .filter(Boolean)
           .join(' and ');
 
@@ -114,7 +110,6 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
         title: toYoutube ? title.trim() : null,
         privacy: toYoutube && privacy !== '' ? privacy : null,
         made_for_kids: toYoutube ? madeForKids : null,
-        share_to_feed: toInstagram ? shareToFeed : null,
       });
       onPublished();
     } catch (err) {
@@ -159,7 +154,7 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
           (accounts ?? []).map((a) => (
             <label key={a.id} className="check">
               <input type="checkbox" checked={selected.includes(a.id)} onChange={() => toggle(a.id)} />
-              {accountName(a)} <span className="hint">{PLATFORM_SHORT[a.platform] ?? a.platform}</span>
+              {formatHandle(a.handle)} <span className="hint">{PLATFORM_SHORT[a.platform] ?? a.platform}</span>
             </label>
           ))
         )}
@@ -238,16 +233,10 @@ export function ComposePage({ onPublished }: { onPublished: () => void }) {
       {toInstagram && (
         <section aria-labelledby="instagram-heading">
           <h2 id="instagram-heading">Instagram</h2>
-          <label className="check">
-            <input type="checkbox" checked={shareToFeed} onChange={(e) => setShareToFeed(e.target.checked)} />
-            Share to feed (also show the reel in your profile grid)
-          </label>
-        </section>
-      )}
-      {toFacebook && facebookKind && (
-        <section aria-labelledby="facebook-heading">
-          <h2 id="facebook-heading">Facebook</h2>
-          <p className="hint">{facebookKind}</p>
+          <p className="hint">
+            You post this one yourself: after Publish now, click Post on Instagram on the Dashboard. Fanout copies the
+            caption and shows you the video file.
+          </p>
         </section>
       )}
       <div>

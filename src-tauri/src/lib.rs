@@ -73,6 +73,7 @@ pub fn run() {
             commands::retry_job,
             commands::open_post,
             commands::add_manual_account,
+            commands::manual_caption,
             commands::start_manual_post,
             commands::mark_posted,
         ])

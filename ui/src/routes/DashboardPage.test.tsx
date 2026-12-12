@@ -136,7 +136,7 @@ describe('DashboardPage', () => {
     expect(api.manualCaption).toHaveBeenCalledWith(manualJob.id);
     expect(write).toHaveBeenCalledWith('New reel #fanout');
     await waitFor(() => expect(api.startManualPost).toHaveBeenCalledWith(manualJob.id));
-    expect(write.mock.invocationCallOrder[0]).toBeLessThan(api.startManualPost.mock.invocationCallOrder[0]);
+    expect(write.mock.invocationCallOrder[0]).toBeLessThan(api.startManualPost.mock.invocationCallOrder[0] ?? 0);
     expect(await screen.findByText(/caption copied/i)).toBeInTheDocument();
     expect(screen.getByText(/click create/i)).toBeInTheDocument();
   });

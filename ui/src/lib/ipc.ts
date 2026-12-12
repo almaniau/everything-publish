@@ -163,7 +163,12 @@ export const PRIVACY_OPTIONS = ['public', 'unlisted', 'private'] as const;
 export type Privacy = (typeof PRIVACY_OPTIONS)[number];
 
 /** Platforms Fanout can publish to today (mirrors `adapters::registry::can_publish`). */
-export const PUBLISHABLE: readonly PlatformId[] = ['bluesky', 'youtube', 'facebook_page', 'instagram'];
+export const PUBLISHABLE: readonly PlatformId[] = ['bluesky', 'youtube', 'instagram'];
+
+/** Platforms the user posts to themselves (mirrors `adapters::registry::is_manual`). */
+export const MANUAL: readonly PlatformId[] = ['instagram', 'x'];
+
+const ManualPostSchema = z.strictObject({ caption: z.string() });
 
 export interface PublishInput {
   video_id: string;
@@ -174,8 +179,6 @@ export interface PublishInput {
   title: string | null;
   privacy: Privacy | null;
   made_for_kids: boolean | null;
-  /** Instagram only: also show the reel in the profile grid. */
-  share_to_feed: boolean | null;
 }
 
 export interface CredentialInput {
@@ -219,8 +222,9 @@ export const api = {
   listAccounts: () => call('list_accounts', z.array(ConnectedAccountSchema)),
   connectBluesky: (handle: string) => call('connect_bluesky', ConnectedAccountSchema, { handle }),
   connectYoutube: (credentialId: string) => call('connect_youtube', ConnectedAccountSchema, { credentialId }),
-  /** One Meta sign-in saves every granted Facebook Page and the Instagram account linked to each. */
-  connectMeta: (credentialId: string) => call('connect_meta', z.array(ConnectedAccountSchema), { credentialId }),
+  /** Instagram is added by username: no sign-in, nothing in the keychain. */
+  addManualAccount: (platform: PlatformId, handle: string) =>
+    call('add_manual_account', ConnectedAccountSchema, { platform, handle }),
   cancelConnect: async (): Promise<void> => {
     await call('cancel_connect', z.null());
   },
@@ -235,4 +239,10 @@ export const api = {
   openPost: async (id: string): Promise<void> => {
     await call('open_post', z.null(), { id });
   },
+  manualCaption: (id: string) => call('manual_caption', ManualPostSchema, { id }),
+  /** Opens Instagram in the browser and shows the video file in Explorer. */
+  startManualPost: async (id: string): Promise<void> => {
+    await call('start_manual_post', z.null(), { id });
+  },
+  markPosted: (id: string, url: string | null) => call('mark_posted', JobSchema, { id, url }),
 };

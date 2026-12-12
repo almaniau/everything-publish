@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-manual-caption"
+description = "Enables the manual_caption command without any pre-configured scope."
+commands.allow = ["manual_caption"]
+
+[[permission]]
+identifier = "deny-manual-caption"
+description = "Denies the manual_caption command without any pre-configured scope."
+commands.deny = ["manual_caption"]

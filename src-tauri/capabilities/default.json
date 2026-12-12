@@ -27,6 +27,7 @@
     "allow-retry-job",
     "allow-open-post",
     "allow-add-manual-account",
+    "allow-manual-caption",
     "allow-start-manual-post",
     "allow-mark-posted"
   ]

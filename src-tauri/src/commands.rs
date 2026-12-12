@@ -190,13 +190,17 @@ pub fn add_manual_account(
     publishing::add_manual_account(&state, platform, handle)
 }
 
-/// Copy-and-post handover: opens Instagram in the browser and shows the video in Explorer.
+/// The caption of a waiting manual post. The UI copies it before Instagram opens, because
+/// the clipboard refuses writes once another window has focus.
 #[tauri::command]
-pub fn start_manual_post<R: Runtime>(
-    app: AppHandle<R>,
-    state: State<'_, AppState>,
-    id: Uuid,
-) -> ApiResult<ManualPostView> {
+pub fn manual_caption(state: State<'_, AppState>, id: Uuid) -> ApiResult<ManualPostView> {
+    let post = publishing::manual_post(&state, id)?;
+    Ok(ManualPostView { caption: post.caption })
+}
+
+/// Hand a manual post over: open Instagram in the browser and show the video in Explorer.
+#[tauri::command]
+pub fn start_manual_post<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, id: Uuid) -> ApiResult<()> {
     let post = publishing::manual_post(&state, id)?;
     SystemBrowser(app.clone())
         .open(&post.open)
@@ -204,7 +208,7 @@ pub fn start_manual_post<R: Runtime>(
     if app.opener().reveal_item_in_dir(&post.file).is_err() {
         tracing::warn!("could not show the video file in the file manager");
     }
-    Ok(ManualPostView { caption: post.caption })
+    Ok(())
 }
 
 #[tauri::command]
